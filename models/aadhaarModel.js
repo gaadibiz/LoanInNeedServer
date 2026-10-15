@@ -86,23 +86,34 @@ const AadhaarModel = {
    */
   async saveEAadhaarDetails(userId, eAadhaar, tx = prisma) {
     const client = tx;
+    const isRealAadhaar = (val) => val && /^[2-9]\d{11}$/.test(String(val).replace(/\s/g, ''));
+
+    const existing = await client.aadhaarVerification.findUnique({
+      where: { userId: Number(userId) },
+    });
+
+    const finalAadhaarNumber = (existing && isRealAadhaar(existing.aadhaarNumber))
+      ? existing.aadhaarNumber
+      : (isRealAadhaar(eAadhaar.uid) ? String(eAadhaar.uid).replace(/\s/g, '') : (eAadhaar.uid || `TEMP_${userId}`));
+
     const data = {
-      aadhaarNumber: eAadhaar.uid,
+      aadhaarNumber: finalAadhaarNumber,
+      maskedAadharNumber: eAadhaar.maskedAadharNumber,
       verified: true,
       verifiedAt: new Date(),
-      name: eAadhaar.name,
-      dob: eAadhaar.dob,
-      gender: eAadhaar.gender,
-      address: eAadhaar.address,
-      photoUrl: eAadhaar.photo,
-      aadhaarJpegUrl: eAadhaar.aadhaarJpeg,
-      splitAddress: eAadhaar.splitAddress,
+      name: eAadhaar.name || null,
+      dob: eAadhaar.dob || null,
+      gender: eAadhaar.gender || null,
+      address: eAadhaar.address || null,
+      photoUrl: eAadhaar.photo || null,
+      aadhaarJpegUrl: eAadhaar.aadhaarJpeg || null,
+      splitAddress: eAadhaar.splitAddress || null,
       eAadhaarFetchedAt: new Date(),
     };
     return client.aadhaarVerification.upsert({
-      where: { userId },
+      where: { userId: Number(userId) },
       update: data,
-      create: { userId, ...data },
+      create: { userId: Number(userId), ...data },
     });
   },
 

@@ -50,7 +50,7 @@ async function sendOtp(phone) {
         });
 
         // DEVELOPMENT GLOBAL BYPASS
-        const ENABLE_DEV_OTP_BYPASS = false
+        const ENABLE_DEV_OTP_BYPASS = true
         //process.env.ENABLE_DEV_OTP_BYPASS === 'true';
 
         if (ENABLE_DEV_OTP_BYPASS) {

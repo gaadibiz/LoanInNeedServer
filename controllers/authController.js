@@ -413,7 +413,6 @@ const requestDigiLocker = asyncHandler(async (req, res) => {
   }
 
   const {
-    aadhaarNumber,
     successRedirectUrl,
     failureRedirectUrl,
     redirectUrl,
@@ -422,7 +421,7 @@ const requestDigiLocker = asyncHandler(async (req, res) => {
     failureRedirectTime
   } = req.body;
 
-  const digilockerDetails = await aadhaarService.requestDigilockerUrl(userId, aadhaarNumber, {
+  const digilockerDetails = await aadhaarService.requestDigilockerUrl(userId, {
     successRedirectUrl,
     failureRedirectUrl,
     redirectUrl,
@@ -453,14 +452,12 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
     throw new BadRequestError('userId is required');
   }
   const aadhaarDetails = await AadhaarModel.findByUserId(Number(userId));
-  if (!aadhaarDetails) {
-    throw new BadRequestError('Aadhaar number is required');
-  }
+  const aadhaarNumber = aadhaarDetails?.aadhaarNumber || req.body.aadhaarNumber || null;
 
   const result = await aadhaarService.handleDigilockerCallback(
     Number(userId),
     req.body.status,
-    aadhaarDetails.aadhaarNumber
+    aadhaarNumber
   );
 
   res.status(200).json({
