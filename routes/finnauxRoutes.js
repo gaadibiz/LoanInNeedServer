@@ -4,7 +4,7 @@ const finnauxController = require('../controllers/finnauxController');
 const { verifyApiKey, verifyWebhookAuth } = require('../middleware/apiKeyAuth');
 
 // Real-time Webhook endpoint for Finnaux events (loan.create, loan.update, payment.update)
-router.post(['/webhook', '/'], verifyWebhookAuth, finnauxController.handleFinnauxWebhook);
+router.post('/webhook', verifyWebhookAuth, finnauxController.handleFinnauxWebhook);
 
 // Manually trigger Finnaux push
 router.post('/applications/:applicationId/trigger', verifyApiKey, finnauxController.triggerFinnauxIntegration);
