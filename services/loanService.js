@@ -71,7 +71,7 @@ function buildSignupRedirectUrl(params = {}) {
     return `${FRONTEND_URL}/login${query ? `?${query}` : ''}`;
 }
 
-async function sendLoanApplicationToBumchum(userId, applicationId = '',) {
+async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 3) {
     const user = await prisma.user.findUnique({
         where: { id: userId },
         select: {
@@ -336,7 +336,8 @@ async function sendLoanApplicationToBumchum(userId, applicationId = '',) {
             employment_type_uuid: employeeDetail?.employmentType === 'SALARIED' ? 'e54e543d-a20e-47b5-8bf1-a087e910d92b' : '3d9d2e30-2754-49f8-be31-3a14c1d720b7',
             action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',
             isBlacklisted: (isBlocked || application.blacklist) ? '1' : '0',
-            ...utm
+            ...utm,
+            stage
         }, {
             headers: {
                 'auth-Key': process.env.BUMCHUM_AUTH_KEY,

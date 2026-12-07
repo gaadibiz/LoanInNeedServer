@@ -142,7 +142,7 @@ async function verifyPhoneOtp(phone, code, attribution = null) {
     if (!oldUser) {
       try {
         console.log("[BUMCHUM] Sending Loan Application to Bumchum", user.id);
-        await sendLoanApplicationToBumchum(user.id, '');
+        await sendLoanApplicationToBumchum(user.id, '', "1");
       } catch (error) {
         console.log(error, "[ERROR] Error sending loan application to Bumchum");
       }
