@@ -5,7 +5,7 @@ const { BadRequestError } = require('../GlobalExceptionHandler/exception');
 const { generateApplicationPdf, formatApplicationNumber } = require('../services/pdfService');
 const path = require('path');
 const { streamJsonArray } = require('../utils/streamExporter');
-const { createLoanApplication, sendLoanApplicationToBumchum } = require('../services/loanService');
+const { createLoanApplication, sendLoanApplicationToBumchum, checkBumchumBlockStatus } = require('../services/loanService');
 const { formatApplicationData } = require('../services/exportService');
 const UserModel = require('../models/userModel');
 const axios = require('axios');
@@ -301,11 +301,39 @@ const updateLoanStatusFromLos = asyncHandler(async (req, res) => {
 /**
  * Sends eligibility check lead data to Bumchum without requiring a saved LoanApplication.
  */
-async function sendEligibilityLeadToBumchum(userId, payload = {}) {
+async function sendEligibilityLeadToBumchum(userId, payload = {}, ipAddress = '') {
     if (!userId) return;
 
     try {
-        const user = await UserModel.findUserById(userId);
+        const numericUserId = Number(userId);
+        const [user, aadhaarVerification, ipQualityDetail] = await Promise.all([
+            prisma.user.findUnique({
+                where: { id: numericUserId },
+                include: { panVerification: true }
+            }),
+            prisma.aadhaarVerification.findUnique({
+                where: { userId: numericUserId },
+                select: { aadhaarNumber: true }
+            }),
+            prisma.ipQualityDetail.findUnique({
+                where: { userId: numericUserId },
+                select: { ipAddress: true }
+            })
+        ]);
+
+        let isBlocked = false;
+        try {
+            isBlocked = await checkBumchumBlockStatus({
+                aadhaarNumber: aadhaarVerification?.aadhaarNumber,
+                contactNumber: user?.phone,
+                email: user?.email,
+                panNumber: user?.panVerification?.panNumber,
+                ipAddress: ipAddress || payload?.ipAddress || ipQualityDetail?.ipAddress || ''
+            });
+        } catch (error) {
+            logger.error(`[BUMCHUM] Error checking block status in sendEligibilityLeadToBumchum for userId=${userId}: ${error?.message || error}`);
+        }
+
         logger.info(`[ELIGIBILITY] Sending loan application to Bumchum for User ID: ${userId}`);
         const saveLeadUrl = `${process.env.BUMCHUM_SAVE_LEAD_BASE_URL}/create-external-leads`;
 
@@ -330,6 +358,7 @@ async function sendEligibilityLeadToBumchum(userId, payload = {}) {
                 ? 'e54e543d-a20e-47b5-8bf1-a087e910d92b'
                 : '3d9d2e30-2754-49f8-be31-3a14c1d720b7',
             action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',
+            isBlacklisted: isBlocked ? '1' : '0',
             ...payload,
             stage: "2"
         }, {
@@ -398,7 +427,10 @@ const checkEligibility = asyncHandler(async (req, res) => {
         return res.status(400).json({ error: "Invalid eligibility parameters provided." });
     }
 
-    sendEligibilityLeadToBumchum(req.user?.id, req.body);
+    const rawIp = req.body.ipAddress || req.headers['x-forwarded-for'] || req.connection?.remoteAddress || req.ip || '';
+    const ipAddress = typeof rawIp === 'string' ? rawIp.split(',')[0].trim() : String(rawIp);
+
+    sendEligibilityLeadToBumchum(req.user?.id, req.body, ipAddress);
 
     return res.status(200).json(responsePayload);
 });
