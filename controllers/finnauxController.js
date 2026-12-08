@@ -12,8 +12,9 @@ const {
     syncAllFinnauxLoans
 } = require('../services/finnauxLoanSyncService');
 const { default: axios } = require('axios');
-const { updateLoanApplicationToBumchum } = require('../services/loanService');
+const { updateLoanApplicationToBumchum, updatedLoanApplicationToBumchum } = require('../services/loanService');
 const moment = require("moment-timezone");
+const UserModel = require('../models/userModel');
 
 /**
  * @desc    Rebuild and persist a job's rawRequest from current source data
@@ -710,34 +711,15 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
         throw new NotFoundError(`Loan Application not found for loanApplicationId: ${id}`);
     }
 
-    const { updatedApplication } = await persistFinnauxTrackingUpdate({
-        loanApplication,
-        record: {
-            finnauxLoanId: null,
-            applicationNumber: finnauxApplicationNumber || null,
-            loanNumber: null,
-            crmLoanId: loanApplication.id,
-            loanDate: null,
-            dueDate: null,
-            loanAmount: null,
-            productName: null,
-            interestAmountAsOnDate: null,
-            overdueInterest: null,
-            netPayableAmount: null,
-            lastReceiptAmount: null,
-            lastReceiptDate: null,
-            totalAmountReceived: null,
-            currentOutstandingAmount: null,
-            loanStatus: status,
-            cifNumber: null,
-            closureSettlementWriteOffDate: null,
-            agreementInterest: null
-        },
-        rawData: req.body,
-        source: 'FINNAUX_STATUS_API',
-        event: 'status.update',
-        reason: reason || null,
-        employeeName: employeeName || null
+    const updatedApplication = await prisma.loanApplication.update({
+        where: { id: loanApplication.id },
+        data: {
+            status: uppercaseStatus,
+            reason: reason || loanApplication.reason,
+            employeeName: employeeName || loanApplication.employeeName,
+            finnauxApplicationNumber: req.body.applicationNumber,
+            updatedAt: new Date()
+        }
     });
 
     let finnauxLoanApplication = await prisma.finnauxIntegrationJob.findUnique({
@@ -745,23 +727,24 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
         select: { rawRequest: true, applicationId: true, userId: true }
     });
 
-    if (finnauxLoanApplication && req.body) {
-        await prisma.finnauxIntegrationJob.update({
+    if (finnauxLoanApplication) {
+        const updatedRawResponse = await prisma.finnauxIntegrationJob.update({
             where: { applicationId: updatedApplication.id },
             data: {
-                rawRequest: { ...finnauxLoanApplication.rawRequest, ...req.body }
+                rawRequest: { ...finnauxLoanApplication.rawRequest, ...req.body },
+                rawResponse: { ...req.body },
+                finnauxApplicationId: req.body.applicationNumber
             }
         });
     }
-    logger.info(`[FINNAUX] Tracked Finnaux status update for LoanApplication ${updatedApplication.id}: finnauxStatus=${uppercaseStatus}`);
+    logger.info(`[FINNAUX] Updated LoanApplication ${updatedApplication.id} to status ${updatedApplication.status}`);
 
     res.status(200).json({
         success: true,
         message: 'Loan application updated successfully from Finnaux.',
         data: [{
             id: updatedApplication.id,
-            status: updatedApplication.finnauxMappedStatus || uppercaseStatus,
-            finnauxLoanStatus: updatedApplication.finnauxLoanStatus || status,
+            status: updatedApplication.status,
             applicationNumber: updatedApplication.finnauxApplicationNumber,
             applicationNo: updatedApplication.finnauxApplicationNumber,
             ...req.body
@@ -770,13 +753,12 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
 
     (async () => {
         try {
-            await updateLoanApplicationToBumchum({
+            await updatedLoanApplicationToBumchum(updatedApplication.userId, updatedApplication.id, 3, {
                 user_id: updatedApplication.userId,
                 updated_by_source: 'FINNAUX',
                 id: updatedApplication.id,
-                actual_status: updatedApplication.finnauxMappedStatus || uppercaseStatus,
-                loan_status: updatedApplication.finnauxLoanStatus || status,
-                reason: updatedApplication.finnauxReason || updatedApplication.reason,
+                actual_status: updatedApplication.status,
+                reason: updatedApplication?.reason,
             })
         } catch (e) {
             console.log("Error updating Loan Application to Bumchum", e)

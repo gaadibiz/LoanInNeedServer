@@ -352,6 +352,198 @@ async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 
     }
 }
 
+async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3, data) {
+    const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            emailVerified: true,
+            emailVerifiedAt: true,
+            dob: true,
+            gender: true,
+            profileType: true,
+            panVerification: true,
+            professionalEmail: true,
+            digilockerStatus: true,
+        }
+    });
+    let application = await prisma.loanApplication.findUnique({
+        where: { id: applicationId },
+        select: {
+            id: true,
+            loanAmount: true,
+            loanType: true,
+            status: true,
+            reason: true,
+            employeeName: true,
+            loanAccountNumber: true,
+            reason: true,
+            ipAddress: true,
+            reason: true,
+            blacklist: true
+        }
+    })
+    const aadhaarVerification = await prisma.aadhaarVerification.findUnique({
+        where: { userId },
+        select: {
+            aadhaarNumber: true,
+            name: true,
+            dob: true,
+            gender: true,
+            address: true,
+            eAadhaarFetchedAt: true,
+            verified: true
+        }
+    });
+    const addressDetail = await prisma.addressDetail.findUnique({
+        where: { userId },
+        select: {
+            city: true,
+            state: true,
+            permanentAddress: true,
+            currentAddressType: true,
+            postalCode: true,
+        }
+    });
+    const businessDetail = await prisma.businessDetail.findUnique({
+        where: { userId },
+        select: {
+            firmName: true,
+            gstNumber: true,
+            tradeLicense: true,
+            companyPan: true,
+            address: true,
+            city: true,
+            state: true,
+            pincode: true
+        }
+    });
+    const employeeDetail = await prisma.employmentDetail.findUnique({
+        where: { userId },
+        select: {
+            companyAddress: true,
+            monthlyIncome: true,
+            employerName: true,
+            employmentType: true,
+        }
+    });
+    const userLocation = await prisma.userLocation.findFirst({
+        where: { userId },
+        select: {
+            latitude: true,
+            longitude: true,
+            accuracy: true,
+            locality: true,
+            city: true,
+            state: true,
+            country: true,
+            postalCode: true,
+            placeName: true,
+        },
+        orderBy: { capturedAt: 'desc' },
+        take: 1
+    });
+
+    const phonePreFillDetails = await prisma.phonePrefillDetail.findUnique({
+        where: { userId },
+        select: {
+            response: true,
+        }
+    });
+
+    let utm = await prisma.utm.findUnique({
+        where: { userId },
+        select: {
+            utmSource: true,
+            utmMedium: true,
+            utmCampaign: true,
+            utmId: true,
+            utmTerm: true,
+            utmContent: true,
+        }
+    });
+
+    const ipQualityDetail = await prisma.ipQualityDetail.findUnique({
+        where: { userId },
+        select: {
+            proxy: true,
+            botStatus: true,
+            vpn: true,
+            tor: true,
+            countryCode: true,
+            mobile: true,
+            region: true,
+            city: true,
+            latitude: true,
+            longitude: true,
+            recentAbuse: true,
+            ipAddress: true,
+            fraudScore: true,
+            organization: true,
+            host: true,
+            address: true
+        }
+    });
+
+    try {
+
+        const updateLeadUrl = process.env.BUMCHUM_SAVE_LEAD_BASE_URL.endsWith('/create-external-leads')
+            ? process.env.BUMCHUM_SAVE_LEAD_BASE_URL.replace(/\/create-external-leads$/, '/update-external-lead')
+            : `${process.env.BUMCHUM_SAVE_LEAD_BASE_URL.replace(/\/+$/, '')}/update-external-lead`;
+
+        try {
+            await axios.post(updateLeadUrl,
+                {
+                    user,
+                    application: application || {},
+                    aadhaarVerification: aadhaarVerification || {},
+                    addressDetail: addressDetail || {},
+                    businessDetail: businessDetail || {},
+                    employeeDetail: employeeDetail || {},
+                    userLocation: userLocation || {},
+                    documents: {},
+                    phonePreFillDetails: phonePreFillDetails?.response || {},
+                    country_code: '+91',
+                    id: application.id || null,
+                    user_id: user.id || null,
+                    source: 'WEBSITE',
+                    priority: 'HOT',
+                    form_name: 'LOAN_IN_NEED',
+                    incoming_request: 'LOAN_IN_NEED',
+                    category_name: 'Loan Application',
+                    date_of_visit: new Date().toISOString(),
+                    cancellation_dead_reason: application.reason || '',
+                    ipQualityDetail: ipQualityDetail,
+                    isPanVerified: user.panVerification && user.panVerification.verified ? '1' : '0',
+                    isEmailVerified: user.email && user.emailVerified ? '1' : '0',
+                    isAadhaarVerified: aadhaarVerification && aadhaarVerification.verified && user.digilockerStatus === 'CONSENT_COMPLETED' ? '1' : '0',
+                    IPStatus: ipQualityDetail ? (String(ipQualityDetail.recentAbuse) === 'true' || Number(ipQualityDetail.fraudScore)) > 0 ? 'F' : 'P' : 'N/A',
+                    employment_type_uuid: employeeDetail?.employmentType === 'SALARIED' ? 'e54e543d-a20e-47b5-8bf1-a087e910d92b' : '3d9d2e30-2754-49f8-be31-3a14c1d720b7',
+                    action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',
+                    ...utm,
+                    stage,
+                    ...data
+                }, {
+                headers: {
+                    'auth-Key': process.env.BUMCHUM_AUTH_KEY,
+                    'Content-Type': 'application/json'
+                }
+            });
+        } catch (error) {
+            console.error('Error sending loan application to Bumchum:', error);
+            throw error;
+        }
+
+        return true;
+    } catch (error) {
+        console.error(`[BUMCHUM] Error sending application appId=${application.id} for userId=${userId} to Bumchum:`, error?.message || error);
+        throw error;
+    }
+}
+
 async function updateLoanApplicationToBumchum(data) {
     const updateLeadUrl = process.env.BUMCHUM_SAVE_LEAD_BASE_URL.endsWith('/create-external-leads')
         ? process.env.BUMCHUM_SAVE_LEAD_BASE_URL.replace(/\/create-external-leads$/, '/update-external-lead')
@@ -615,5 +807,6 @@ module.exports = {
     sendLoanApplicationToBumchum,
     checkAndPushBumchumIfReady,
     updateLoanApplicationToBumchum,
-    checkBumchumBlockStatus
+    checkBumchumBlockStatus,
+    updatedLoanApplicationToBumchum
 };
