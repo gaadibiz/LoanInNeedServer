@@ -25,6 +25,7 @@ const logger = require('./utils/logger'); // Winston logger
 const errorHandler = require('./GlobalExceptionHandler/errorHandler'); // Central error handler
 //const { startLosWorker } = require('./scripts/losWorker'); // ✅ LOS Integration Worker
 const { startFinnauxWorker } = require('./scripts/finnauxWorker'); // ✅ Finnaux Integration Worker
+const { startFinnauxLoanSyncWorker } = require('./scripts/finnauxLoanSyncWorker'); // ✅ Finnaux -> Landmark ERP Sync Worker
 const { startBumchumWorker } = require('./scripts/bumchumWorker'); // ✅ Bumchum Integration Worker
 
 // Load environment variables from .env file
@@ -222,6 +223,7 @@ if (cluster.isPrimary && process.env.NODE_ENV !== 'test') {
   // Start Background Workers ONLY on Primary to avoid duplicating Cron/LOS jobs
   //startLosWorker();
   startFinnauxWorker();
+  startFinnauxLoanSyncWorker();
   startBumchumWorker();
 
   // --- Dynamic IPC Global Traffic Controller ---

@@ -3,6 +3,14 @@ const prisma = require('../utils/prismaClient');
 const logger = require('../utils/logger');
 const { NotFoundError, BadRequestError } = require('../GlobalExceptionHandler/exception');
 const { buildFinnauxJobPayload, getBase64Documents } = require('../services/finnauxIntegrationService');
+const { fetchFinnauxLoanDetails } = require('../services/finnauxApiClient');
+const {
+    mapLoanStatus,
+    normalizeFinnauxLoanRecord,
+    persistFinnauxTrackingUpdate,
+    syncFinnauxLoansFromApi,
+    syncAllFinnauxLoans
+} = require('../services/finnauxLoanSyncService');
 const { default: axios } = require('axios');
 const { updateLoanApplicationToBumchum } = require('../services/loanService');
 const moment = require("moment-timezone");
@@ -702,15 +710,34 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
         throw new NotFoundError(`Loan Application not found for loanApplicationId: ${id}`);
     }
 
-    const updatedApplication = await prisma.loanApplication.update({
-        where: { id: loanApplication.id },
-        data: {
-            status: uppercaseStatus,
-            reason: reason || loanApplication.reason,
-            employeeName: employeeName || loanApplication.employeeName,
-            finnauxApplicationNumber: req.body.applicationNumber,
-            updatedAt: new Date()
-        }
+    const { updatedApplication } = await persistFinnauxTrackingUpdate({
+        loanApplication,
+        record: {
+            finnauxLoanId: null,
+            applicationNumber: finnauxApplicationNumber || null,
+            loanNumber: null,
+            crmLoanId: loanApplication.id,
+            loanDate: null,
+            dueDate: null,
+            loanAmount: null,
+            productName: null,
+            interestAmountAsOnDate: null,
+            overdueInterest: null,
+            netPayableAmount: null,
+            lastReceiptAmount: null,
+            lastReceiptDate: null,
+            totalAmountReceived: null,
+            currentOutstandingAmount: null,
+            loanStatus: status,
+            cifNumber: null,
+            closureSettlementWriteOffDate: null,
+            agreementInterest: null
+        },
+        rawData: req.body,
+        source: 'FINNAUX_STATUS_API',
+        event: 'status.update',
+        reason: reason || null,
+        employeeName: employeeName || null
     });
 
     let finnauxLoanApplication = await prisma.finnauxIntegrationJob.findUnique({
@@ -718,24 +745,23 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
         select: { rawRequest: true, applicationId: true, userId: true }
     });
 
-    if (finnauxLoanApplication) {
-        const updatedRawResponse = await prisma.finnauxIntegrationJob.update({
+    if (finnauxLoanApplication && req.body) {
+        await prisma.finnauxIntegrationJob.update({
             where: { applicationId: updatedApplication.id },
             data: {
-                rawRequest: { ...finnauxLoanApplication.rawRequest, ...req.body },
-                rawResponse: { ...req.body },
-                finnauxApplicationId: req.body.applicationNumber
+                rawRequest: { ...finnauxLoanApplication.rawRequest, ...req.body }
             }
         });
     }
-    logger.info(`[FINNAUX] Updated LoanApplication ${updatedApplication.id} to status ${updatedApplication.status}`);
+    logger.info(`[FINNAUX] Tracked Finnaux status update for LoanApplication ${updatedApplication.id}: finnauxStatus=${uppercaseStatus}`);
 
     res.status(200).json({
         success: true,
         message: 'Loan application updated successfully from Finnaux.',
         data: [{
             id: updatedApplication.id,
-            status: updatedApplication.status,
+            status: updatedApplication.finnauxMappedStatus || uppercaseStatus,
+            finnauxLoanStatus: updatedApplication.finnauxLoanStatus || status,
             applicationNumber: updatedApplication.finnauxApplicationNumber,
             applicationNo: updatedApplication.finnauxApplicationNumber,
             ...req.body
@@ -745,11 +771,12 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
     (async () => {
         try {
             await updateLoanApplicationToBumchum({
-                user_id: finnauxLoanApplication.userId,
+                user_id: updatedApplication.userId,
                 updated_by_source: 'FINNAUX',
-                id: finnauxLoanApplication.applicationId,
-                actual_status: updatedApplication.status,
-                reason: updatedApplication?.reason,
+                id: updatedApplication.id,
+                actual_status: updatedApplication.finnauxMappedStatus || uppercaseStatus,
+                loan_status: updatedApplication.finnauxLoanStatus || status,
+                reason: updatedApplication.finnauxReason || updatedApplication.reason,
             })
         } catch (e) {
             console.log("Error updating Loan Application to Bumchum", e)
@@ -758,24 +785,7 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
 });
 
 /**
- * Helper to normalize loan status strings to the Prisma LoanStatus enum.
- */
-const mapLoanStatus = (status) => {
-    if (!status) return null;
-    const s = String(status).toUpperCase().trim();
-    if (s === 'DISBURSED' || s === 'DISBURSAL') return 'DISBUSTED';
-    if (s === 'SANCTIONED' || s === 'SANCTION' || s === 'APPROVE') return 'APPROVED';
-    if (s === 'ACTIVE' || s === 'RUNNING' || s === 'CURRENT' || s === 'OPEN') return 'IN_PROGRESS';
-    if (s === 'SETTLED' || s === 'SETTLEMENT' || s === 'WRITTEN_OFF' || s === 'WRITE_OFF' || s === 'PAID' || s === 'CLOSURE') return 'CLOSED';
-    if (s === 'ON_HOLD' || s === 'PAUSED' || s === 'WAITING') return 'HOLD';
-    if (s === 'REJECT' || s === 'CANCELLED' || s === 'CANCELED') return 'REJECTED';
-    const validStatuses = ['PENDING', 'APPROVED', 'REJECTED', 'CLOSED', 'HOLD', 'IN_PROGRESS', 'COMPLETED', 'DISBUSTED'];
-    if (validStatuses.includes(s)) return s;
-    return null;
-};
-
-/**
- * Helper to parse and extract the 18 expected LOS fields from webhook payload.
+ * Helper to parse and extract all 19 expected Finnaux fields + webhook metadata.
  */
 const parseWebhookPayload = (body) => {
     const rawData = body.data && typeof body.data === 'object' ? body.data : body;
@@ -788,28 +798,14 @@ const parseWebhookPayload = (body) => {
         return isNaN(num) ? null : num;
     };
 
-    const loanNumber = rawData.loanNumber || rawData.loan_number || rawData.loanNo || rawData.LoanNumber || rawData.loanAccountNumber || null;
-    const applicationId = rawData.applicationId || rawData.loanApplicationId || rawData.id || rawData.application_id || null;
-    const finnauxApplicationNumber = rawData.finnauxApplicationNumber || rawData.applicationNumber || rawData.applicationNo || rawData.ApplicationNumber || rawData.finnauxApplicationId || null;
+    const normalized = normalizeFinnauxLoanRecord(rawData);
+
     const phone = rawData.phone || rawData.mobileNumber || rawData.contactNumber || null;
     const userId = rawData.userId || rawData.user_id || null;
-
-    const loanDate = rawData.loanDate || rawData.loan_date || rawData.LoanDate || null;
-    const dueDate = rawData.dueDate || rawData.due_date || rawData.DueDate || null;
-    const loanAmount = toFloatOrNull(rawData.loanAmount ?? rawData.loan_amount ?? rawData.LoanAmount);
-    const productType = rawData.productType || rawData.product_type || rawData.ProductType || null; // e.g. "Reloan", "Payday"
-    const interestAmountAsOnDate = toFloatOrNull(rawData.interestAmountAsOnDate ?? rawData.interest_amount_as_on_date ?? rawData.interestAmount);
-    const overdueInterest = toFloatOrNull(rawData.overdueInterest ?? rawData.overdue_interest ?? rawData.OverdueInterest);
-    const netPayableAmount = toFloatOrNull(rawData.netPayableAmount ?? rawData.net_payable_amount ?? rawData.NetPayableAmount);
-    const lastReceiptAmount = toFloatOrNull(rawData.lastReceiptAmount ?? rawData.last_receipt_amount ?? rawData.LastReceiptAmount);
-    const lastReceiptDate = rawData.lastReceiptDate || rawData.last_receipt_date || rawData.LastReceiptDate || null;
-    const totalAmountReceived = toFloatOrNull(rawData.totalAmountReceived ?? rawData.total_amount_received ?? rawData.TotalAmountReceived);
-    const currentOutstandingAmount = toFloatOrNull(rawData.currentOutstandingAmount ?? rawData.current_outstanding_amount ?? rawData.outstandingAmount ?? rawData.CurrentOutstandingAmount);
-    const loanStatus = rawData.loanStatus || rawData.loan_status || rawData.status || rawData.Status || rawData.LoanStatus || null;
+    const productType = rawData.productType || rawData.product_type || rawData.ProductType || normalized.productName || null;
     const lastPaymentDate = rawData.lastPaymentDate || rawData.last_payment_date || rawData.LastPaymentDate || null;
-    const amountPaid = toFloatOrNull(rawData.amountPaid ?? rawData.amount_paid ?? rawData.AmountPaid);
-    const amountPending = toFloatOrNull(rawData.amountPending ?? rawData.amount_pending ?? rawData.AmountPending);
-    const closureSettlementWriteOffDate = rawData.closureSettlementWriteOffDate || rawData.closureDate || rawData.settlementDate || rawData.writeOffDate || rawData.closure_settlement_writeoff_date || null;
+    const amountPaid = toFloatOrNull(rawData.amountPaid ?? rawData.amount_paid ?? rawData.AmountPaid ?? normalized.totalAmountReceived);
+    const amountPending = toFloatOrNull(rawData.amountPending ?? rawData.amount_pending ?? rawData.AmountPending ?? normalized.currentOutstandingAmount);
     const repayAction = rawData.repayAction || rawData.repay_action || rawData.repayUrl || rawData.repay_url || rawData.RepayAction || null;
 
     const reason = rawData.reason || rawData.remarks || rawData.rejectionReason || null;
@@ -819,31 +815,37 @@ const parseWebhookPayload = (body) => {
         event,
         rawData,
         identifiers: {
-            loanNumber: loanNumber ? String(loanNumber).trim() : null,
-            applicationId: applicationId && !isNaN(parseInt(applicationId, 10)) ? parseInt(applicationId, 10) : null,
-            finnauxApplicationNumber: finnauxApplicationNumber ? String(finnauxApplicationNumber).trim() : null,
+            loanNumber: normalized.loanNumber,
+            applicationId: normalized.crmLoanId,
+            finnauxApplicationNumber: normalized.applicationNumber,
+            finnauxLoanId: normalized.finnauxLoanId,
             phone: phone ? String(phone).trim() : null,
             userId: userId && !isNaN(parseInt(userId, 10)) ? parseInt(userId, 10) : null
         },
         fields: {
-            loanNumber: loanNumber ? String(loanNumber).trim() : null,
-            finnauxApplicationNumber: finnauxApplicationNumber ? String(finnauxApplicationNumber).trim() : null,
-            loanDate,
-            dueDate,
-            loanAmount,
+            finnauxLoanId: normalized.finnauxLoanId,
+            crmLoanId: normalized.crmLoanId,
+            loanNumber: normalized.loanNumber,
+            finnauxApplicationNumber: normalized.applicationNumber,
+            loanDate: normalized.loanDate,
+            dueDate: normalized.dueDate,
+            loanAmount: normalized.loanAmount,
+            productName: normalized.productName,
             productType,
-            interestAmountAsOnDate,
-            overdueInterest,
-            netPayableAmount,
-            lastReceiptAmount,
-            lastReceiptDate,
-            totalAmountReceived,
-            currentOutstandingAmount,
-            loanStatus: loanStatus ? String(loanStatus).trim() : null,
+            interestAmountAsOnDate: normalized.interestAmountAsOnDate,
+            overdueInterest: normalized.overdueInterest,
+            netPayableAmount: normalized.netPayableAmount,
+            lastReceiptAmount: normalized.lastReceiptAmount,
+            lastReceiptDate: normalized.lastReceiptDate,
+            totalAmountReceived: normalized.totalAmountReceived,
+            currentOutstandingAmount: normalized.currentOutstandingAmount,
+            loanStatus: normalized.loanStatus,
+            cifNumber: normalized.cifNumber,
+            closureSettlementWriteOffDate: normalized.closureSettlementWriteOffDate,
+            agreementInterest: normalized.agreementInterest,
             lastPaymentDate,
             amountPaid,
             amountPending,
-            closureSettlementWriteOffDate,
             repayAction,
             reason,
             employeeName
@@ -873,7 +875,20 @@ const handleFinnauxWebhook = asyncHandler(async (req, res) => {
     const parsed = parseWebhookPayload(req.body);
     const { event, rawData, identifiers, fields } = parsed;
 
-    const validEvents = ['loan.create', 'loan.update', 'payment.update'];
+    const validEvents = [
+        'loan.create',
+        'loan.update',
+        'payment.update',
+        'loan.close',
+        'loan.closed',
+        'loan.closure',
+        'loan.closer',
+        'loan.settle',
+        'loan.settled',
+        'loan.settlement',
+        'loan.writeoff',
+        'loan.write.off'
+    ];
     if (!validEvents.includes(event)) {
         throw new BadRequestError(`Invalid event: "${event}". Supported events: ${validEvents.join(', ')}`);
     }
@@ -897,7 +912,12 @@ const handleFinnauxWebhook = asyncHandler(async (req, res) => {
 
     if (!loanApplication && identifiers.loanNumber) {
         loanApplication = await prisma.loanApplication.findFirst({
-            where: { loanAccountNumber: identifiers.loanNumber },
+            where: {
+                OR: [
+                    { loanAccountNumber: identifiers.loanNumber },
+                    { finnauxLoanNumber: identifiers.loanNumber }
+                ]
+            },
             include: { user: true }
         });
     }
@@ -947,109 +967,62 @@ const handleFinnauxWebhook = asyncHandler(async (req, res) => {
         });
     }
 
-    const mappedStatus = mapLoanStatus(fields.loanStatus);
-
-    // 2. Update LoanApplication record with currently available schema columns
-    const updateData = {
-        updatedAt: new Date()
-    };
-
-    if (mappedStatus) {
-        updateData.status = mappedStatus;
-    }
-    if (fields.loanNumber) {
-        updateData.loanAccountNumber = fields.loanNumber;
-    }
-    if (fields.finnauxApplicationNumber) {
-        updateData.finnauxApplicationNumber = fields.finnauxApplicationNumber;
-    }
-    if (fields.reason) {
-        updateData.reason = fields.reason;
-    }
-    if (fields.employeeName) {
-        updateData.employeeName = fields.employeeName;
-    }
-    if (fields.loanAmount !== null) {
-        updateData.loanAmount = fields.loanAmount;
-    }
-
-    const updatedApplication = await prisma.loanApplication.update({
-        where: { id: loanApplication.id },
-        data: updateData
+    // 2. Track Finnaux values strictly in dedicated finnaux* fields + FinnauxSyncLog
+    //    so initial LoanApplication values (loanAmount, status, reason, etc.) are never overwritten.
+    const { updatedApplication, mappedStatus } = await persistFinnauxTrackingUpdate({
+        loanApplication,
+        record: {
+            finnauxLoanId: fields.finnauxLoanId,
+            applicationNumber: fields.finnauxApplicationNumber,
+            loanNumber: fields.loanNumber,
+            crmLoanId: fields.crmLoanId,
+            loanDate: fields.loanDate,
+            dueDate: fields.dueDate,
+            loanAmount: fields.loanAmount,
+            productName: fields.productName || fields.productType,
+            interestAmountAsOnDate: fields.interestAmountAsOnDate,
+            overdueInterest: fields.overdueInterest,
+            netPayableAmount: fields.netPayableAmount,
+            lastReceiptAmount: fields.lastReceiptAmount,
+            lastReceiptDate: fields.lastReceiptDate,
+            totalAmountReceived: fields.totalAmountReceived,
+            currentOutstandingAmount: fields.currentOutstandingAmount,
+            loanStatus: fields.loanStatus,
+            cifNumber: fields.cifNumber,
+            closureSettlementWriteOffDate: fields.closureSettlementWriteOffDate,
+            agreementInterest: fields.agreementInterest
+        },
+        rawData,
+        source: 'FINNAUX_WEBHOOK',
+        event,
+        reason: fields.reason,
+        employeeName: fields.employeeName
     });
 
-    // 3. Update FinnauxIntegrationJob rawResponse with full event payload & timestamp
-    let finnauxJob = await prisma.finnauxIntegrationJob.findUnique({
-        where: { applicationId: loanApplication.id }
-    });
+    logger.info(`[FINNAUX WEBHOOK] Successfully tracked ${event} for LoanApplication #${loanApplication.id}`);
 
-    if (finnauxJob) {
-        await prisma.finnauxIntegrationJob.update({
-            where: { applicationId: loanApplication.id },
-            data: {
-                finnauxApplicationId: fields.finnauxApplicationNumber || finnauxJob.finnauxApplicationId || fields.loanNumber,
-                rawResponse: {
-                    ...(finnauxJob.rawResponse && typeof finnauxJob.rawResponse === 'object' ? finnauxJob.rawResponse : {}),
-                    lastEvent: event,
-                    lastWebhookPayload: rawData,
-                    lastWebhookReceivedAt: new Date().toISOString()
-                }
-            }
-        });
-    }
-
-    // 4. Update or sync Loan table if user is present
-    if (loanApplication.userId) {
-        try {
-            const existingLoan = await prisma.loan.findFirst({
-                where: { userId: loanApplication.userId },
-                orderBy: { createdAt: 'desc' }
-            });
-
-            if (existingLoan) {
-                await prisma.loan.update({
-                    where: { id: existingLoan.id },
-                    data: {
-                        loanAmount: fields.loanAmount !== null ? fields.loanAmount : existingLoan.loanAmount,
-                        status: mappedStatus || existingLoan.status,
-                        startDate: fields.loanDate ? new Date(fields.loanDate) : existingLoan.startDate,
-                        updatedAt: new Date()
-                    }
-                });
-            } else if (event === 'loan.create' && fields.loanAmount !== null) {
-                await prisma.loan.create({
-                    data: {
-                        userId: loanApplication.userId,
-                        loanAmount: fields.loanAmount,
-                        status: mappedStatus || 'APPROVED',
-                        startDate: fields.loanDate ? new Date(fields.loanDate) : new Date(),
-                        purposeOfLoan: loanApplication.loanType || null
-                    }
-                });
-            }
-        } catch (loanErr) {
-            logger.warn(`[FINNAUX WEBHOOK] Non-blocking Loan table sync note: ${loanErr.message}`);
-        }
-    }
-
-    logger.info(`[FINNAUX WEBHOOK] Successfully processed ${event} for LoanApplication #${loanApplication.id}`);
-
-    // 5. Real-time CRM Sync (Bumchum) with all 18 fields
+    // 3. Real-time CRM Sync (Bumchum / Landmark ERP) with all 19 Finnaux fields
     (async () => {
         try {
             await updateLoanApplicationToBumchum({
                 user_id: loanApplication.userId,
                 id: loanApplication.id,
-                updated_by_source: 'FINNAUX_WEBHOOK',
+                crm_loan_id: fields.crmLoanId || loanApplication.id,
+                finnaux_loan_id: fields.finnauxLoanId,
+                updated_by_source: 'FINNAUX',
+                sync_source: 'FINNAUX_WEBHOOK',
                 event,
-                actual_status: mappedStatus || loanApplication.status,
+                actual_status: mappedStatus || updatedApplication.finnauxMappedStatus || loanApplication.status,
                 loan_status: fields.loanStatus || mappedStatus || loanApplication.status,
-                loan_number: fields.loanNumber || loanApplication.loanAccountNumber,
-                finnaux_application_number: fields.finnauxApplicationNumber || loanApplication.finnauxApplicationNumber,
+                loan_number: fields.loanNumber || updatedApplication.finnauxLoanNumber || loanApplication.loanAccountNumber,
+                finnaux_application_number: fields.finnauxApplicationNumber || updatedApplication.finnauxApplicationNumber,
                 loan_date: fields.loanDate,
                 due_date: fields.dueDate,
+                initial_loan_amount: loanApplication.loanAmount,
+                finnaux_loan_amount: fields.loanAmount,
                 loan_amount: fields.loanAmount !== null ? fields.loanAmount : loanApplication.loanAmount,
-                product_type: fields.productType,
+                product_name: fields.productName || fields.productType,
+                product_type: fields.productType || fields.productName,
                 interest_amount_as_on_date: fields.interestAmountAsOnDate,
                 overdue_interest: fields.overdueInterest,
                 net_payable_amount: fields.netPayableAmount,
@@ -1060,7 +1033,9 @@ const handleFinnauxWebhook = asyncHandler(async (req, res) => {
                 last_payment_date: fields.lastPaymentDate,
                 amount_paid: fields.amountPaid,
                 amount_pending: fields.amountPending,
+                cif_number: fields.cifNumber,
                 closure_settlement_writeoff_date: fields.closureSettlementWriteOffDate,
+                agreement_interest: fields.agreementInterest,
                 repay_action: fields.repayAction,
                 reason: fields.reason || loanApplication.reason,
                 employee_name: fields.employeeName || loanApplication.employeeName,
@@ -1072,7 +1047,7 @@ const handleFinnauxWebhook = asyncHandler(async (req, res) => {
         }
     })();
 
-    // 6. Return response to Finnaux
+    // 4. Return response to Finnaux
     res.status(200).json({
         success: true,
         event,
@@ -1081,9 +1056,13 @@ const handleFinnauxWebhook = asyncHandler(async (req, res) => {
             event,
             applicationId: updatedApplication.id,
             userId: updatedApplication.userId,
-            loanAccountNumber: updatedApplication.loanAccountNumber,
+            loanAccountNumber: updatedApplication.finnauxLoanNumber || updatedApplication.loanAccountNumber,
+            finnauxLoanNumber: updatedApplication.finnauxLoanNumber,
             finnauxApplicationNumber: updatedApplication.finnauxApplicationNumber,
-            status: updatedApplication.status,
+            finnauxLoanAmount: updatedApplication.finnauxLoanAmount,
+            initialLoanAmount: loanApplication.loanAmount,
+            status: updatedApplication.finnauxMappedStatus || mappedStatus || updatedApplication.status,
+            initialStatus: loanApplication.status,
             rawLoanStatus: fields.loanStatus,
             currentOutstandingAmount: fields.currentOutstandingAmount,
             netPayableAmount: fields.netPayableAmount,
@@ -1094,11 +1073,70 @@ const handleFinnauxWebhook = asyncHandler(async (req, res) => {
     });
 });
 
+/**
+ * @desc    Fetch complete loan details directly from Finnaux Get_CompleteDetail_ForNaveen API
+ * @route   POST /api/finnaux/loan-details/fetch
+ * @access  Private (API Key)
+ */
+const fetchFinnauxLoanDetailsController = asyncHandler(async (req, res) => {
+    const { LoanType = 'Active', LoanId = 0, ToDate = '' } = req.body || {};
+
+    if (LoanType && !['Active', 'Closed'].includes(String(LoanType).trim())) {
+        throw new BadRequestError('LoanType must be "Active" or "Closed"');
+    }
+
+    const result = await fetchFinnauxLoanDetails({ LoanType, LoanId, ToDate });
+    res.status(200).json({
+        success: true,
+        message: result.message,
+        count: result.data.length,
+        data: result.data
+    });
+});
+
+/**
+ * @desc    Sync loan details from Finnaux Get_CompleteDetail_ForNaveen -> DB + Landmark ERP (Bumchum)
+ * @route   POST /api/finnaux/loan-details/sync
+ * @access  Private (API Key)
+ */
+const syncFinnauxLoansController = asyncHandler(async (req, res) => {
+    const {
+        LoanType,
+        LoanId = 0,
+        ToDate = '',
+        syncBoth = false,
+        syncToCrm = true
+    } = req.body || {};
+
+    if (LoanType && !['Active', 'Closed'].includes(String(LoanType).trim())) {
+        throw new BadRequestError('LoanType must be "Active" or "Closed"');
+    }
+
+    const shouldSyncBoth = Boolean(syncBoth) || (!LoanType && (!LoanId || Number(LoanId) === 0));
+
+    const summary = shouldSyncBoth
+        ? await syncAllFinnauxLoans({ ToDate, syncToCrm })
+        : await syncFinnauxLoansFromApi({
+            LoanType: LoanType || 'Active',
+            LoanId,
+            ToDate,
+            syncToCrm
+        });
+
+    res.status(200).json({
+        success: true,
+        message: 'Finnaux loan details synced successfully',
+        summary
+    });
+});
+
 module.exports = {
     triggerFinnauxIntegration,
     getFinnauxRawPayloads,
     updateLoanStatusFromFinnaux,
     getFinnauxUserDocuments,
-    handleFinnauxWebhook
+    handleFinnauxWebhook,
+    fetchFinnauxLoanDetailsController,
+    syncFinnauxLoansController
 };
 

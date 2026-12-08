@@ -14,6 +14,9 @@ jest.mock('../../utils/prismaClient', () => ({
         findFirst: jest.fn(),
         update: jest.fn(),
     },
+    finnauxSyncLog: {
+        create: jest.fn(),
+    },
     loan: {
         findFirst: jest.fn(),
         update: jest.fn(),
@@ -118,28 +121,34 @@ describe('Finnaux Webhook Integration Tests', () => {
             prisma.loanApplication.findUnique.mockResolvedValue(mockApp);
             prisma.loanApplication.update.mockResolvedValue({
                 ...mockApp,
-                status: 'APPROVED',
-                loanAccountNumber: 'LN-2026-001',
+                finnauxMappedStatus: 'APPROVED',
+                finnauxLoanStatus: 'APPROVED',
+                finnauxLoanNumber: 'LN-2026-001',
                 finnauxApplicationNumber: 'FIN-APP-1234',
+                finnauxLoanAmount: 15000,
                 updatedAt: new Date()
             });
             prisma.finnauxIntegrationJob.findUnique.mockResolvedValue({ applicationId: 101 });
             prisma.finnauxIntegrationJob.update.mockResolvedValue({});
-            prisma.loan.findFirst.mockResolvedValue(null);
-            prisma.loan.create.mockResolvedValue({ id: 1 });
+            prisma.finnauxSyncLog.create.mockResolvedValue({ id: 1 });
 
             await handleFinnauxWebhook(mockReq, mockRes);
 
-            expect(prisma.loanApplication.update).toHaveBeenCalledWith(
+            const updateCallData = prisma.loanApplication.update.mock.calls[0][0].data;
+            expect(updateCallData).toEqual(
                 expect.objectContaining({
-                    where: { id: 101 },
-                    data: expect.objectContaining({
-                        loanAccountNumber: 'LN-2026-001',
-                        finnauxApplicationNumber: 'FIN-APP-1234',
-                        status: 'APPROVED',
-                    })
+                    finnauxLoanNumber: 'LN-2026-001',
+                    finnauxApplicationNumber: 'FIN-APP-1234',
+                    finnauxMappedStatus: 'APPROVED',
+                    finnauxLoanStatus: 'APPROVED',
+                    finnauxLoanAmount: 15000,
+                    finnauxLastSyncSource: 'FINNAUX_WEBHOOK',
                 })
             );
+            expect(updateCallData.status).toBeUndefined();
+            expect(updateCallData.loanAmount).toBeUndefined();
+            expect(updateCallData.loanAccountNumber).toBeUndefined();
+            expect(prisma.finnauxSyncLog.create).toHaveBeenCalled();
 
             expect(mockRes.status).toHaveBeenCalledWith(200);
             expect(mockRes.json).toHaveBeenCalledWith(
@@ -149,7 +158,9 @@ describe('Finnaux Webhook Integration Tests', () => {
                     data: expect.objectContaining({
                         applicationId: 101,
                         loanAccountNumber: 'LN-2026-001',
-                        status: 'APPROVED'
+                        status: 'APPROVED',
+                        initialStatus: 'PENDING',
+                        initialLoanAmount: 15000
                     })
                 })
             );
@@ -174,23 +185,26 @@ describe('Finnaux Webhook Integration Tests', () => {
             prisma.loanApplication.findUnique.mockResolvedValue(mockApp);
             prisma.loanApplication.update.mockResolvedValue({
                 ...mockApp,
-                status: 'DISBUSTED',
+                finnauxMappedStatus: 'DISBUSTED',
+                finnauxLoanStatus: 'DISBURSED',
+                finnauxReason: 'Disbursed to bank account',
                 updatedAt: new Date()
             });
             prisma.finnauxIntegrationJob.findUnique.mockResolvedValue(null);
-            prisma.loan.findFirst.mockResolvedValue(null);
+            prisma.finnauxSyncLog.create.mockResolvedValue({ id: 2 });
 
             await handleFinnauxWebhook(mockReq, mockRes);
 
-            expect(prisma.loanApplication.update).toHaveBeenCalledWith(
+            const updateCallData = prisma.loanApplication.update.mock.calls[0][0].data;
+            expect(updateCallData).toEqual(
                 expect.objectContaining({
-                    where: { id: 101 },
-                    data: expect.objectContaining({
-                        status: 'DISBUSTED',
-                        reason: 'Disbursed to bank account'
-                    })
+                    finnauxMappedStatus: 'DISBUSTED',
+                    finnauxLoanStatus: 'DISBURSED',
+                    finnauxReason: 'Disbursed to bank account'
                 })
             );
+            expect(updateCallData.status).toBeUndefined();
+            expect(updateCallData.reason).toBeUndefined();
             expect(mockRes.status).toHaveBeenCalledWith(200);
         });
 

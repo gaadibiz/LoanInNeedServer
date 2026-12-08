@@ -306,7 +306,7 @@ async function sendEligibilityLeadToBumchum(userId, payload = {}, ipAddress = ''
 
     try {
         const numericUserId = Number(userId);
-        const [user, aadhaarVerification, ipQualityDetail] = await Promise.all([
+        const [user, aadhaarVerification, ipQualityDetail, addressDetail] = await Promise.all([
             prisma.user.findUnique({
                 where: { id: numericUserId },
                 include: { panVerification: true }
@@ -318,8 +318,13 @@ async function sendEligibilityLeadToBumchum(userId, payload = {}, ipAddress = ''
             prisma.ipQualityDetail.findUnique({
                 where: { userId: numericUserId },
                 select: { ipAddress: true }
+            }),
+            prisma.addressDetail.findUnique({
+                where: { userId: numericUserId }
             })
         ]);
+
+        const resolvedCity = payload.city || addressDetail?.city || null;
 
         let isBlocked = false;
         try {
@@ -344,7 +349,12 @@ async function sendEligibilityLeadToBumchum(userId, payload = {}, ipAddress = ''
             },
             application: {
                 ...payload,
+                ...(resolvedCity ? { city: resolvedCity } : {}),
                 id: null
+            },
+            addressDetail: {
+                ...(addressDetail || {}),
+                ...(resolvedCity ? { city: resolvedCity } : {})
             },
             country_code: '+91',
             id: null,
@@ -360,6 +370,7 @@ async function sendEligibilityLeadToBumchum(userId, payload = {}, ipAddress = ''
             action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',
             isBlacklisted: isBlocked ? '1' : '0',
             ...payload,
+            ...(resolvedCity ? { city: resolvedCity } : {}),
             stage: "2"
         }, {
             headers: {

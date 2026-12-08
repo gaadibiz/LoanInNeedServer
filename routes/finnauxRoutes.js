@@ -17,4 +17,10 @@ router.get('/applications/get-loan-applications-documents', verifyApiKey, finnau
 // An endpoint for Finnaux to update the status of the loan application (using loanApplicationId from the rawRequest payload)
 router.put('/applications/update-status/:id', verifyApiKey, finnauxController.updateLoanStatusFromFinnaux);
 
+// Fetch complete loan details directly from Finnaux Get_CompleteDetail_ForNaveen API
+router.post('/loan-details/fetch', verifyApiKey, finnauxController.fetchFinnauxLoanDetailsController);
+
+// Sync complete loan details from Finnaux Get_CompleteDetail_ForNaveen -> DB + Landmark ERP (Bumchum)
+router.post('/loan-details/sync', verifyApiKey, finnauxController.syncFinnauxLoansController);
+
 module.exports = router;
