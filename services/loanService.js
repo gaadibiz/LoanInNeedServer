@@ -99,9 +99,7 @@ async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 
             reason: true,
             employeeName: true,
             loanAccountNumber: true,
-            reason: true,
             ipAddress: true,
-            reason: true,
             blacklist: true
         }
     })) : {}
@@ -380,12 +378,27 @@ async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3,
             reason: true,
             employeeName: true,
             loanAccountNumber: true,
-            reason: true,
+            finnauxApplicationNumber: true,
+            finnauxLoanNumber: true,
+            finnauxLoanDate: true,
+            reloan: true,
             ipAddress: true,
-            reason: true,
-            blacklist: true
+            blacklist: true,
+            createdAt: true,
+            updatedAt: true
         }
     })
+    const finnauxJob = await prisma.finnauxIntegrationJob.findUnique({
+        where: { applicationId },
+        select: { updatedAt: true, rawResponse: true }
+    });
+    const disbursementDate =
+        application?.finnauxLoanDate ||
+        finnauxJob?.rawResponse?.loanDate ||
+        finnauxJob?.updatedAt ||
+        application?.updatedAt ||
+        application?.createdAt ||
+        undefined;
     const aadhaarVerification = await prisma.aadhaarVerification.findUnique({
         where: { userId },
         select: {
@@ -506,6 +519,30 @@ async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3,
                     userLocation: userLocation || {},
                     documents: {},
                     phonePreFillDetails: phonePreFillDetails?.response || {},
+                    mobile_no: user?.phone ? String(user.phone).replace(/^\+91/, '') : undefined,
+                    name: user?.name || undefined,
+                    email: user?.email || undefined,
+                    gender: user?.gender || undefined,
+                    loan_amount: application?.loanAmount ?? undefined,
+                    loan_type: application?.loanType || undefined,
+                    disbursement_date: disbursementDate,
+                    loan_date: disbursementDate,
+                    loan_account_number: application?.finnauxLoanNumber || application?.loanAccountNumber || undefined,
+                    finnaux_application_number: application?.finnauxApplicationNumber || undefined,
+                    reloan: application?.reloan ?? undefined,
+                    profile_type: user?.profileType || undefined,
+                    isBlacklisted: application?.blacklist ? '1' : '0',
+                    employee_name: application?.employeeName || undefined,
+                    ip_address: application?.ipAddress || ipQualityDetail?.ipAddress || undefined,
+                    pan_number: user?.panVerification?.panNumber || undefined,
+                    aadhaar_number: aadhaarVerification?.aadhaarNumber || undefined,
+                    address_line1: addressDetail?.permanentAddress || undefined,
+                    city: addressDetail?.city || undefined,
+                    state: addressDetail?.state || undefined,
+                    postal_code: addressDetail?.postalCode || undefined,
+                    company_address: employeeDetail?.companyAddress || undefined,
+                    monthly_income: employeeDetail?.monthlyIncome ?? undefined,
+                    employment_type: employeeDetail?.employmentType || undefined,
                     country_code: '+91',
                     id: application.id || null,
                     user_id: user.id || null,
@@ -530,7 +567,8 @@ async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3,
                 headers: {
                     'auth-Key': process.env.BUMCHUM_AUTH_KEY,
                     'Content-Type': 'application/json'
-                }
+                },
+                timeout: 15000
             });
         } catch (error) {
             console.error('Error sending loan application to Bumchum:', error);

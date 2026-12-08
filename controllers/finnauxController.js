@@ -999,6 +999,7 @@ const handleFinnauxWebhook = asyncHandler(async (req, res) => {
                 loan_number: fields.loanNumber || updatedApplication.finnauxLoanNumber || loanApplication.loanAccountNumber,
                 finnaux_application_number: fields.finnauxApplicationNumber || updatedApplication.finnauxApplicationNumber,
                 loan_date: fields.loanDate,
+                disbursement_date: fields.loanDate || updatedApplication.finnauxLoanDate || updatedApplication.updatedAt || null,
                 due_date: fields.dueDate,
                 initial_loan_amount: loanApplication.loanAmount,
                 finnaux_loan_amount: fields.loanAmount,

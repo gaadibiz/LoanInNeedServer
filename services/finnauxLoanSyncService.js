@@ -233,6 +233,7 @@ const buildCrmSyncPayload = ({
         loan_number: record.loanNumber || loanApplication?.loanAccountNumber || null,
         finnaux_application_number: record.applicationNumber || loanApplication?.finnauxApplicationNumber || null,
         loan_date: record.loanDate,
+        disbursement_date: record.loanDate || loanApplication?.finnauxLoanDate || loanApplication?.updatedAt || null,
         due_date: record.dueDate,
         initial_loan_amount: loanApplication?.loanAmount ?? null,
         finnaux_loan_amount: record.loanAmount,
