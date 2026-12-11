@@ -416,7 +416,7 @@ const getBase64Documents = async (id, preloadedDocuments = null) => {
     const documentsInfo =
         await prisma.loanApplication.findUnique({
             where: {
-                id:applicationId,
+                id: applicationId,
             },
             select: {
                 userId: true

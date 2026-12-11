@@ -18,15 +18,9 @@ const finnauxSaveBreaker = createCircuitBreaker(
     'Finnaux Apply Loan Webhook'
 );
 
-<<<<<<< HEAD
-const finnauxLoanDetailsBreaker = createCircuitBreaker(
-    (payload, config) => axios.post(FINNAUX_LOAN_DETAILS_URL, payload, config),
-    'Finnaux Get Complete Loan Details'
-=======
 const finnauxLoanDetailBreaker = createCircuitBreaker(
     (payload, config) => axios.post(FINNAUX_LOAN_DETAIL_URL, payload, config),
     'Finnaux Get Complete Detail API'
->>>>>>> 1aa009422d0833fcd1a59614a870ee453265fbaf
 );
 
 /**
@@ -97,48 +91,6 @@ const sendApplicationToFinnaux = async (payload) => {
 };
 
 /**
-<<<<<<< HEAD
- * Fetches complete loan details from Finnaux ThirdParty API.
- *
- * Endpoint : POST https://Naveen.finnaux.in/api/api/ThirdPartyAPi/Get_CompleteDetail_ForNaveen
- * Auth     : x-api-key: Key <key>
- *
- * @param   {object} params
- * @param   {string} [params.LoanType='Active'] - "Active" or "Closed"
- * @param   {number} [params.LoanId=0]         - 0 for all loans, or specific Finnaux loanId
- * @param   {string} [params.ToDate='']        - "YYYY-MM-DD" or ""
- * @returns {Promise<{ success: boolean, message: string, data: Array<object> }>}
- */
-const fetchFinnauxLoanDetails = async ({ LoanType = 'Active', LoanId = 0, ToDate = '' } = {}) => {
-    const rawKey =
-        process.env.FINNAUX_LOAN_DETAILS_KEY ||
-        process.env.FINNAUX_WEBHOOK_KEY ||
-        process.env.FINNAUX_API_KEY;
-
-    if (!rawKey) {
-        throw new Error(
-            'FINNAUX_LOAN_DETAILS_KEY / FINNAUX_WEBHOOK_KEY not configured — set it in .env before calling Finnaux Loan Details API.'
-        );
-    }
-
-    const trimmedKey = String(rawKey).trim();
-    const authHeaderValue = /^(key|bearer)\s+/i.test(trimmedKey) ? trimmedKey : `Key ${trimmedKey}`;
-
-    const normalizedLoanType =
-        String(LoanType || 'Active').trim().toLowerCase() === 'closed' ? 'Closed' : 'Active';
-    const parsedLoanId = Number.isInteger(Number(LoanId)) && Number(LoanId) > 0 ? Number(LoanId) : 0;
-    const normalizedToDate = ToDate ? String(ToDate).trim() : '';
-
-    const requestBody = {
-        LoanType: normalizedLoanType,
-        LoanId: parsedLoanId,
-        ToDate: normalizedToDate
-    };
-
-    const headers = {
-        'Content-Type': 'application/json',
-        'x-api-key': authHeaderValue
-=======
  * Fetches complete loan details from Finnaux ThirdPartyAPi.
  *
  * Endpoint : POST /api/api/ThirdPartyAPi/Get_CompleteDetail_ForNaveen
@@ -169,52 +121,21 @@ const fetchFinnauxLoanDetails = async ({ loanType = 'Active', loanId = 0, toDate
         LoanType: normalizedType,
         LoanId: Number.isFinite(Number(loanId)) ? Number(loanId) : 0,
         ToDate: toDate || ''
->>>>>>> 1aa009422d0833fcd1a59614a870ee453265fbaf
     };
 
     logger.info('[FINNAUX API] Fetching loan details from Finnaux...', requestBody);
 
     try {
-<<<<<<< HEAD
-        const response = await finnauxLoanDetailsBreaker.fire(requestBody, {
-            headers,
-=======
         const response = await finnauxLoanDetailBreaker.fire(requestBody, {
             headers: {
                 'Content-Type': 'application/json',
                 [FINNAUX_API_KEY_HEADER]: authValue
             },
->>>>>>> 1aa009422d0833fcd1a59614a870ee453265fbaf
             timeout: FINNAUX_TIMEOUT_MS
         });
 
         const body = response.data;
         if (!body || body.success === false) {
-<<<<<<< HEAD
-            throw new Error(`Finnaux Loan Details API failure: ${body?.message || JSON.stringify(body)}`);
-        }
-
-        const loans = Array.isArray(body.data) ? body.data : [];
-        logger.info(`[FINNAUX API] Fetched ${loans.length} loan record(s) for LoanType=${normalizedLoanType}`);
-
-        return {
-            success: true,
-            message: body.message || 'Loan details fetched successfully',
-            data: loans
-        };
-    } catch (error) {
-        if (error.response) {
-            const status = error.response.status;
-            const body = JSON.stringify(error.response.data);
-            logger.error(`[FINNAUX API] HTTP ${status} from Get_CompleteDetail_ForNaveen. Body: ${body}`);
-            throw new Error(`Finnaux Loan Details API returned HTTP ${status}: ${body}`);
-        }
-        if (error.code === 'ECONNABORTED') {
-            logger.error(`[FINNAUX API] Get_CompleteDetail_ForNaveen timed out after ${FINNAUX_TIMEOUT_MS}ms.`);
-            throw new Error('Finnaux Loan Details API request timed out.');
-        }
-        logger.error(`[FINNAUX API] Error calling Get_CompleteDetail_ForNaveen: ${error.message}`);
-=======
             throw new Error(`Finnaux Get_CompleteDetail failed: ${body?.message || JSON.stringify(body)}`);
         }
 
@@ -233,7 +154,6 @@ const fetchFinnauxLoanDetails = async ({ loanType = 'Active', loanId = 0, toDate
             throw new Error('Finnaux Get_CompleteDetail request timed out.');
         }
         logger.error(`[FINNAUX API] ❌ Error fetching loan details from Finnaux: ${error.message}`);
->>>>>>> 1aa009422d0833fcd1a59614a870ee453265fbaf
         throw error;
     }
 };

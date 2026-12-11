@@ -51,7 +51,6 @@ class DocumentVerificationService {
     let compressedBuffer = fileBuffer;
     let base64Data;
 
-<<<<<<< HEAD
     // if (file.mimetype.startsWith('image/')) {
     //   try {
     //     compressedBuffer = await sharp(fileBuffer)
@@ -70,28 +69,8 @@ class DocumentVerificationService {
     //     base64Data = encodeBufferToBase64(fileBuffer, file.mimetype, false);
     //   }
     // } else {
-=======
-    if (file.mimetype.startsWith('image/')) {
-      try {
-        compressedBuffer = await sharp(fileBuffer)
-          .resize({
-            width: 1600,
-            withoutEnlargement: true,
-          })
-          .jpeg({
-            quality: 70,
-            mozjpeg: true,
-          })
-          .toBuffer();
-        base64Data = compressedBuffer.toString('base64');
-      } catch (sharpError) {
-        logger.warn(`[UPLOAD_COMPRESSOR] Sharp failed to compress image: ${sharpError.message}`);
-        base64Data = encodeBufferToBase64(fileBuffer, file.mimetype, false);
-      }
-    } else {
->>>>>>> 1aa009422d0833fcd1a59614a870ee453265fbaf
-      base64Data = encodeBufferToBase64(fileBuffer, file.mimetype, false);
-   // }
+    base64Data = encodeBufferToBase64(fileBuffer, file.mimetype, false);
+    // }
 
     // 4 & 5. Save and Public URL
     let relativeFilePath, publicUrl;
@@ -225,14 +204,14 @@ class DocumentVerificationService {
     // Only fire when this write is already committed (standalone call, not part of an
     // outer transaction started by submitDocuments below) — that caller checks once
     // after its own transaction commits instead.
-   // if (tx === prisma) {
-      (async () => {
-        try {
-          await checkAndPushBumchumIfReady(userId);
-        } catch (error) {
-          logger.error(`[BUMCHUM] Failed to sync after document upload for User ${userId}: ${error.message}`);
-        }
-      })();
+    // if (tx === prisma) {
+    (async () => {
+      try {
+        await checkAndPushBumchumIfReady(userId);
+      } catch (error) {
+        logger.error(`[BUMCHUM] Failed to sync after document upload for User ${userId}: ${error.message}`);
+      }
+    })();
     //}
 
     return document;
