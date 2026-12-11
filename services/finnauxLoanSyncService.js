@@ -229,7 +229,7 @@ const buildCrmSyncPayload = (application, normalized, mappedStatus, { waitForSyn
  * @param   {boolean} [options.onlyIfChanged=false]
  * @returns {Promise<object>}
  */
-const syncSingleFinnauxLoan = async (rawRecord, options = {}) => {
+const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '') => {
     const { pushToCrm = true, onlyIfChanged = false } = options;
     const normalized = normalizeFinnauxLoanRecord(rawRecord);
 
@@ -333,7 +333,7 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}) => {
                 const crmPayload = buildCrmSyncPayload(updatedApp, normalized, mappedStatus, {
                     waitForSync: !onlyIfChanged
                 });
-                await updateLoanApplicationToBumchum(crmPayload);
+                await updateLoanApplicationToBumchum({ ...crmPayload, action_item_uuid: actionItemUuid });
                 await prisma.finnauxLoanDetail.update({
                     where: { id: savedDetail.id },
                     data: { crmSyncedAt: new Date() }
@@ -372,7 +372,8 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}) => {
  * @returns {Promise<object>}
  */
 const syncAllFinnauxLoans = async ({
-    loanTypes = ['Active', 'Closed'],
+    actionItemUuid,
+    loanTypes = ['Active'],
     loanId = 0,
     crmLoanId = null,
     toDate = '',
@@ -431,7 +432,7 @@ const syncAllFinnauxLoans = async ({
 
             summary.totalFetched += 1;
             try {
-                const res = await syncSingleFinnauxLoan(record, { pushToCrm, onlyIfChanged });
+                const res = await syncSingleFinnauxLoan(record, { pushToCrm, onlyIfChanged }, actionItemUuid);
                 summary.results.push(res);
                 if (res.matched) {
                     summary.syncedCount += 1;

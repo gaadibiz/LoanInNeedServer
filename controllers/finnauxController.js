@@ -822,6 +822,7 @@ const handleFinnauxLoanWebhook = asyncHandler(async (req, res) => {
  */
 const syncFinnauxLoans = asyncHandler(async (req, res) => {
     const {
+        actionItemUuid,
         loanType,
         loanTypes,
         loanId = 0,
@@ -843,6 +844,7 @@ const syncFinnauxLoans = asyncHandler(async (req, res) => {
     }
 
     const summary = await syncAllFinnauxLoans({
+        actionItemUuid,
         loanTypes: typesToSync,
         loanId: Number(loanId) || 0,
         crmLoanId: crmLoanId ?? applicationId ?? null,
