@@ -229,6 +229,8 @@ const buildCrmSyncPayload = (application, normalized, mappedStatus, { waitForSyn
  * @param   {boolean} [options.onlyIfChanged=false]
  * @returns {Promise<object>}
  */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '') => {
     const { pushToCrm = true, onlyIfChanged = false, allowedAppStatuses = null } = options;
     const normalized = normalizeFinnauxLoanRecord(rawRecord);
@@ -351,7 +353,12 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
                 const crmPayload = buildCrmSyncPayload(updatedApp, normalized, mappedStatus, {
                     waitForSync: !onlyIfChanged
                 });
-                await updateLoanApplicationToBumchum({ ...crmPayload, action_item_uuid: actionItemUuid });
+                // Only name the CRM lead when we really have its uuid: an empty/"null" value would
+                // overwrite the lead's uuid in the CRM and show up as a duplicate lead.
+                if (UUID_RE.test(String(actionItemUuid || ''))) {
+                    crmPayload.action_item_uuid = actionItemUuid;
+                }
+                await updateLoanApplicationToBumchum(crmPayload);
                 await prisma.finnauxLoanDetail.update({
                     where: { id: savedDetail.id },
                     data: { crmSyncedAt: new Date() }
