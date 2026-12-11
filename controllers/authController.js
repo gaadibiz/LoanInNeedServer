@@ -13,6 +13,7 @@ const prisma = require('../utils/prismaClient');
 const userServices = require('../services/userServices');
 const documentService = require('../services/documentService');
 const axios = require('axios');
+const { assertSafePublicUrl } = require('../utils/safeUrl');
 
 require('dotenv').config()
 // Request OTP
@@ -59,14 +60,28 @@ const registerPhoneWithoutVerification = asyncHandler(async (req, res) => {
     },
     select: {
       id: true,
+      customUserId: true,
+      phoneVerified: true,
     }
   });
+
+  // SECURITY: this endpoint is public (called from the campaign landing page).
+  // Never let it modify an account whose owner has already proven the phone via OTP,
+  // otherwise anyone could overwrite a real customer's profile/KYC by knowing their number.
+  if (user && user.phoneVerified) {
+    logger.warn(`[REGISTER-NO-VERIFY] Ignored update for already-verified user ${user.id} | IP: ${req.ip}`);
+    return res.status(200).json({
+      success: true,
+      message: 'User already registered',
+      data: { userId: user.id, customUserId: user.customUserId }
+    });
+  }
 
   if (!user) {
     user = await prisma.user.create({
       data: {
         phone: phone,
-        role: req.body.role ? req.body.role.toUpperCase() : 'CUSTOMER',
+        role: 'CUSTOMER', // SECURITY: never accept role from a public request
         phoneVerified: false
       }
     });
@@ -96,11 +111,7 @@ const registerPhoneWithoutVerification = asyncHandler(async (req, res) => {
     gender = g.startsWith('M') ? 'MALE' : (g.startsWith('F') ? 'FEMALE' : 'OTHER');
   }
 
-  let role = completeProfile.role || 'CUSTOMER';
-  if (req.body.role) {
-    role = req.body.role.toUpperCase();
-  }
-
+  // SECURITY: role is intentionally not updatable from this public endpoint.
   await prisma.user.update({
     where: { id: userId },
     data: {
@@ -108,8 +119,7 @@ const registerPhoneWithoutVerification = asyncHandler(async (req, res) => {
       email,
       professionalEmail,
       dob,
-      gender,
-      role
+      gender
     }
   });
 
@@ -234,7 +244,14 @@ const registerPhoneWithoutVerification = asyncHandler(async (req, res) => {
     for (const doc of req.body.documents) {
       try {
         if (doc.fileUrl) {
-          const response = await axios.get(doc.fileUrl, { responseType: 'arraybuffer' });
+          // SECURITY: block SSRF (internal IPs, cloud metadata, localhost, non-https)
+          await assertSafePublicUrl(doc.fileUrl);
+          const response = await axios.get(doc.fileUrl, {
+            responseType: 'arraybuffer',
+            timeout: 15000,
+            maxRedirects: 0,
+            maxContentLength: 10 * 1024 * 1024
+          });
           const buffer = Buffer.from(response.data);
           const fileName = doc.fileName
           const mimeType = doc.mimeType
@@ -293,7 +310,7 @@ const registerPhoneWithoutVerification = asyncHandler(async (req, res) => {
           loanType,
           loanAmount: app.loanAmount ? Number(app.loanAmount) : null,
           ipAddress: app.ipAddress || null,
-          status: app.status || 'PENDING',
+          status: 'PENDING', // SECURITY: public request must not set approval status
           otpVerified: app.otpVerified !== undefined ? app.otpVerified : false
         }
       });
@@ -309,12 +326,16 @@ const registerPhoneWithoutVerification = asyncHandler(async (req, res) => {
     }
   })();
 
-  const updatedProfile = await userServices.getCompleteProfile(userId);
+  // SECURITY: do not echo the full KYC profile (Aadhaar/PAN/address) to an unauthenticated caller.
+  const savedUser = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, customUserId: true }
+  });
 
   return res.status(200).json({
     success: true,
     message: 'User registered/updated successfully',
-    data: updatedProfile
+    data: { userId: savedUser.id, customUserId: savedUser.customUserId }
   });
 });
 
@@ -352,8 +373,7 @@ const validateAadhaarExists = asyncHandler(async (req, res) => {
   }
 });
 
-// Verify Aadhaar OTP (Using Surepass Validation endpoint OR master OTP bypass)
-const MASTER_OTP = process.env.MASTER_OTP || '261102';
+// Verify Aadhaar OTP (Using Surepass Validation endpoint)
 
 const verifyAadhaarOtp = asyncHandler(async (req, res) => {
   const { aadhaarNumber, otp } = req.body;
@@ -452,12 +472,15 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
     aadhaarNumber
   );
 
+  // SECURITY: this route is unauthenticated and keyed by a guessable user id,
+  // so never return the fetched e-Aadhaar payload (name, DOB, address, photo).
   res.status(200).json({
     status: req.body.status,
     message: result.saved ? 'Aadhaar details saved successfully' : 'Callback received',
     data: {
-      ...req.body,
-      ...result
+      userId: result.userId,
+      saved: result.saved,
+      maskedAadharNumber: result.maskedAadharNumber
     }
   });
 

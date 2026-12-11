@@ -44,12 +44,6 @@ class OtpService {
 
     const phone = user.phone;
 
-    // ✅ Master OTP Bypass (Emergency Access)
-    if (code === "261102") {
-      logger.info("✅ Master OTP used: bypassing SMS verification");
-      return { verified: true };
-    }
-
     try {
       const resp = await smsOtpService.verifyOtp(phone, code);
 

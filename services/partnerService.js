@@ -183,15 +183,9 @@ const verifyPartnerLoginOtp = async (phone, otp) => {
     throw new NotFoundError('Partner not found for this phone number.');
   }
 
-  // QA/Testing master OTP support (defaults to 261102 unless overridden via MASTER_OTP env)
-  const masterOtp = process.env.MASTER_OTP || '261102';
-  if (otp === masterOtp) {
-    // Proceed for testing
-  } else {
-    const verification = await smsOtpService.verifyOtp(phone, otp);
-    if (!verification || verification.status !== 'approved') {
-      throw new BadRequestError('Invalid or expired OTP.');
-    }
+  const verification = await smsOtpService.verifyOtp(phone, otp);
+  if (!verification || verification.status !== 'approved') {
+    throw new BadRequestError('Invalid or expired OTP.');
   }
 
   return {
@@ -243,15 +237,9 @@ const resetPartnerPassword = async (phone, otp, newPassword) => {
     throw new NotFoundError('Partner account not found.');
   }
 
-  // QA/Testing master OTP support (defaults to 261102 unless overridden via MASTER_OTP env)
-  const masterOtp = process.env.MASTER_OTP || '261102';
-  if (otp === masterOtp) {
-    // Proceed for testing
-  } else {
-    const verification = await smsOtpService.verifyOtp(phone, otp);
-    if (!verification || verification.status !== 'approved') {
-      throw new BadRequestError('Invalid or expired OTP.');
-    }
+  const verification = await smsOtpService.verifyOtp(phone, otp);
+  if (!verification || verification.status !== 'approved') {
+    throw new BadRequestError('Invalid or expired OTP.');
   }
 
   // Hash new password

@@ -5,6 +5,19 @@ const logger = require('../utils/logger');
 const OTP_COOLDOWN_SECONDS = parseInt(process.env.OTP_COOLDOWN_SECONDS || '60', 10);
 const OTP_HOURLY_LIMIT = parseInt(process.env.OTP_HOURLY_LIMIT || '5', 10);
 
+// Numbers exempt from the cooldown & hourly quota (internal/testing numbers).
+// Matched on the last 10 digits, so +917307099974 / 917307099974 / 7307099974 all match.
+// Override with OTP_RATE_LIMIT_WHITELIST="7307099974,9876543210".
+const OTP_RATE_LIMIT_WHITELIST = new Set(
+  (process.env.OTP_RATE_LIMIT_WHITELIST || '7307099974')
+    .split(',')
+    .map((n) => n.replace(/\D/g, '').slice(-10))
+    .filter(Boolean)
+);
+
+const isWhitelistedPhone = (phone) =>
+  OTP_RATE_LIMIT_WHITELIST.has(String(phone || '').replace(/\D/g, '').slice(-10));
+
 /**
  * Middleware to enforce per-phone-number rate limits:
  * 1. Cooldown window (default 60s) to prevent rapid-fire requests.
@@ -22,6 +35,10 @@ const phoneOtpRateLimiter = async (req, res, next) => {
   }
 
   const cleanPhone = phone.trim();
+
+  if (isWhitelistedPhone(cleanPhone)) {
+    return next();
+  }
 
   try {
     // 1. Check cooldown (e.g. 60 seconds)
@@ -78,4 +95,5 @@ module.exports = {
   phoneOtpRateLimiter,
   OTP_COOLDOWN_SECONDS,
   OTP_HOURLY_LIMIT,
+  isWhitelistedPhone,
 };

@@ -9,6 +9,7 @@ const { verifyApiKey } = require('../middleware/apiKeyAuth');
 const { withConcurrencyLimit } = require('../middleware/concurrencyManager');
 const { botProtection } = require('../middleware/botProtection');
 const { phoneOtpRateLimiter } = require('../middleware/phoneOtpRateLimiter');
+const { otpVerifyLimiter, publicSignupLimiter } = require('../middleware/authRateLimiters');
 
 // Phone OTP routes
 router.post('/phone/request-otp',
@@ -19,6 +20,7 @@ router.post('/phone/request-otp',
 );
 router.post('/phone/verify-otp',
     botProtection,
+    otpVerifyLimiter,
     withConcurrencyLimit('OTP', 25, 'High traffic volume. Please wait 10 seconds before verifying your OTP.'),
     attributionMiddleware,
     authController.verifyPhoneOtp
@@ -33,12 +35,14 @@ router.post('/email/request-otp',
 );
 router.post('/email/verify-otp',
     botProtection,
+    otpVerifyLimiter,
     withConcurrencyLimit('OTP', 25, 'High traffic volume. Please wait 10 seconds before verifying your OTP.'),
     protect,
     authController.verifyEmailOtp
 );
 
 router.post('/register/register-phone-without-verification',
+    publicSignupLimiter,
     withConcurrencyLimit('OTP', 25, 'High traffic volume. Please wait 10 seconds.'),
     //verifyApiKey,
     authController.registerPhoneWithoutVerification

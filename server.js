@@ -65,7 +65,7 @@ const globalLimiter = rateLimit({
 });
 app.use('/api', globalLimiter); // Apply to all API routes
 
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// SECURITY: /uploads is intentionally NOT served publicly — it can contain KYC documents.
 // Health check endpoint (Mounted before CORS so container/load balancer health checks never fail)
 app.get('/', (req, res) => {
   logger.info('Health check endpoint called');
@@ -91,6 +91,28 @@ const allowedOrigins = [
   'https://openai.com',
   'https://googleads.digip.campaign.loaninneed.in'
 ];
+
+// Exact hostname matching for partner domains. Substring checks such as
+// origin.includes('finnaux') would also accept attacker domains like evil-finnaux.com.
+const TRUSTED_PARTNER_DOMAINS = [
+  'talkapiprod.bumchumfinserve.com',
+  'finnaux.in',
+  'finnaux.com',
+  'digilocker.gov.in',
+  'signzy.app',
+  'signzy.com',
+  'signzy.tech',
+];
+const isTrustedPartnerOrigin = (origin) => {
+  try {
+    const { protocol, hostname } = new URL(origin);
+    if (protocol !== 'https:') return false;
+    const host = hostname.toLowerCase();
+    return TRUSTED_PARTNER_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+};
 
 app.use(cors({
   origin: function (origin, callback) {
@@ -125,10 +147,7 @@ app.use(cors({
       origin === 'https://www.naveenfinance.com' ||
       origin.endsWith('.naveenfinance.com') ||
       origin.endsWith('.ondigitalocean.app') ||
-      origin.includes('talkapiprod.bumchumfinserve.com') ||
-      origin.includes('finnaux') ||
-      origin.includes('digilocker') ||
-      origin.includes('signzy')
+      isTrustedPartnerOrigin(origin)
     ) {
       return callback(null, true);
     }

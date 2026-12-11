@@ -73,3 +73,6 @@ package-lock.json
 tester/
 
 .cache/
+
+# User uploads (KYC documents) must never be committed
+uploads/

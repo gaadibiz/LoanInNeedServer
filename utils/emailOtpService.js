@@ -8,7 +8,6 @@ const logger = require('./logger');
 const emailService = require('../services/emailService');
 
 const OTP_EXPIRY_MINUTES = parseInt(process.env.OTP_EXPIRY_MINUTES || '10', 10);
-const DEV_BYPASS_CODE = '261102';
 
 /**
  * Generate a random 6-digit OTP code
@@ -43,25 +42,6 @@ async function sendOtp(email) {
         verified: false,
       },
     });
-
-    // Check if DEV OTP Bypass is active
-    const ENABLE_DEV_OTP_BYPASS = process.env.ENABLE_DEV_OTP_BYPASS === 'true';
-
-    if (ENABLE_DEV_OTP_BYPASS) {
-      await prisma.emailOtp.updateMany({
-        where: { email: normalizedEmail, code: otpCode, verified: false },
-        data: { code: DEV_BYPASS_CODE },
-      });
-
-      logger.info(`🔓 [DEV BYPASS] Email OTP bypass enabled for ${normalizedEmail}. Use code: ${DEV_BYPASS_CODE}`);
-
-      return {
-        status: 'pending',
-        to: normalizedEmail,
-        channel: 'email',
-        message: `Development bypass - use code ${DEV_BYPASS_CODE}`,
-      };
-    }
 
     // Dispatch email via Nodemailer SMTP service
     await emailService.sendOtpEmail(normalizedEmail, otpCode, OTP_EXPIRY_MINUTES);
@@ -107,24 +87,6 @@ async function verifyOtp(email, code) {
   const trimmedCode = String(code).trim();
 
   try {
-    const ENABLE_DEV_OTP_BYPASS = process.env.ENABLE_DEV_OTP_BYPASS === 'true';
-
-    // Master OTP / Dev bypass (Emergency Access)
-    if (trimmedCode === DEV_BYPASS_CODE || (ENABLE_DEV_OTP_BYPASS && trimmedCode === DEV_BYPASS_CODE)) {
-      logger.info(`🔓 [EMAIL OTP] Master OTP / Bypass used for ${normalizedEmail}`);
-      await prisma.emailOtp.updateMany({
-        where: { email: normalizedEmail, verified: false },
-        data: { verified: true },
-      });
-
-      return {
-        status: 'approved',
-        to: normalizedEmail,
-        valid: true,
-        message: 'OTP verified successfully (Master Bypass)',
-      };
-    }
-
     // Find the most recent unverified OTP for this email
     const otpRecord = await prisma.emailOtp.findFirst({
       where: {
