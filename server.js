@@ -23,14 +23,26 @@ const documentVerificationRoutes = require('./routes/documentVerificationRoutes'
 const selfieRoutes = require('./routes/selfieRoutes'); // ✅ Added Selfie routes
 const logger = require('./utils/logger'); // Winston logger
 const errorHandler = require('./GlobalExceptionHandler/errorHandler'); // Central error handler
-const { startLosWorker } = require('./scripts/losWorker'); // ✅ LOS Integration Worker
+//const { startLosWorker } = require('./scripts/losWorker'); // ✅ LOS Integration Worker
 const { startFinnauxWorker } = require('./scripts/finnauxWorker'); // ✅ Finnaux Integration Worker
+// NOTE: The Finnaux -> CRM loan sync cron already runs inside startFinnauxWorker() (onlyIfChanged: true).
+// Starting finnauxLoanSyncWorker as well ran a second full sync with onlyIfChanged=false that re-pushed every loan to the CRM.
+// const { startFinnauxLoanSyncWorker } = require('./scripts/finnauxLoanSyncWorker');
+const { startBumchumWorker } = require('./scripts/bumchumWorker'); // ✅ Bumchum Integration Worker
 
 // Load environment variables from .env file
 dotenv.config();
 
 // Create Express app
 const app = express();
+
+// Early blocker for malicious bot probes & vulnerability scanners (before body parsing & rate limiting)
+app.use((req, res, next) => {
+  if (/\.php|\/vendor\/|\/wp-|\/\.env/i.test(req.path)) {
+    return res.status(404).end();
+  }
+  next();
+});
 
 // Middleware
 app.use(compression());
@@ -54,9 +66,18 @@ const globalLimiter = rateLimit({
 app.use('/api', globalLimiter); // Apply to all API routes
 
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
-// Enable CORS with specific options
+// Health check endpoint (Mounted before CORS so container/load balancer health checks never fail)
+app.get('/', (req, res) => {
+  logger.info('Health check endpoint called');
+  res.status(200).json({
+    status: 'healthy',
+    message: 'LoanInNeed Backend is up and running!',
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Enable CORS with strict Origin enforcement
 const allowedOrigins = [
-  'https://Naveen.finnaux.in',
   'https://talkapiprod.bumchumfinserve.com',
   'http://localhost:3000', // Local Frontend (Next.js default)
   'http://localhost:5173', // Local Frontend (Vite default)
@@ -70,25 +91,53 @@ const allowedOrigins = [
   'https://openai.com',
   'https://googleads.digip.campaign.loaninneed.in'
 ];
-// ✅ Fixed implementation
+
 app.use(cors({
   origin: function (origin, callback) {
-    if (!origin) return callback(null, true);
+    console.log(origin, "ORIGIN --- >");
 
-    if (allowedOrigins.indexOf(origin) !== -1) {
+    // Handle missing origin (direct curl/Postman/bots)
+    if (!origin || String(origin).trim() === '') {
+      if (process.env.NODE_ENV === 'test') {
+        return callback(null, true);
+      }
+      return callback(null, true);
+      // const err = new Error('Access Denied: Missing Origin header. Automated and unauthorized requests are not allowed.');
+      // err.statusCode = 403;
+      // err.isOperational = true;
+      // return callback(err);
+    }
+
+    // Blacklist check
+    if (origin.includes('be-prod.bumchumfinserve.com')) {
+      const err = new Error('Access Denied: Origin is not permitted by CORS policy.');
+      err.statusCode = 403;
+      err.isOperational = true;
+      return callback(err);
+    }
+
+    // Allowed origins check
+    if (
+      allowedOrigins.indexOf(origin) !== -1 ||
+      origin.endsWith('.vercel.app') ||
+      origin.endsWith('.loaninneed.in') ||
+      origin === 'https://loaninneed.in' ||
+      origin === 'https://www.naveenfinance.com' ||
+      origin.endsWith('.naveenfinance.com') ||
+      origin.endsWith('.ondigitalocean.app') ||
+      origin.includes('talkapiprod.bumchumfinserve.com') ||
+      origin.includes('finnaux') ||
+      origin.includes('digilocker') ||
+      origin.includes('signzy')
+    ) {
       return callback(null, true);
     }
 
-    if (origin.endsWith('.vercel.app')) {
-      return callback(null, true);
-    }
-
-    if (origin.endsWith('.loaninneed.in') || origin === 'https://loaninneed.in' || origin === 'https://www.naveenfinance.com') {
-      return callback(null, true);
-    }
-
-    // Disallow origin cleanly without throwing an unhandled Express 500 error
-    return callback(null, false);
+    // Disallow any other origin with 403 Forbidden
+    const err = new Error('Access Denied: Origin is not permitted by CORS policy.');
+    err.statusCode = 403;
+    err.isOperational = true;
+    return callback(err);
   },
   credentials: true
 }));
@@ -133,15 +182,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Health check endpoint
-app.get('/', (req, res) => {
-  logger.info('Health check endpoint called');
-  res.status(200).json({
-    status: 'healthy',
-    message: 'LoanInNeed Backend is up and running!',
-    timestamp: new Date().toISOString()
-  });
-});
 
 // ✅ Idempotency Middleware (Interprets Idempotency-Key headers before routing)
 app.use(require('./middleware/idempotencyMiddleware'));
@@ -162,6 +202,7 @@ app.use('/api/los', require('./routes/losRoutes')); // ✅ Mounted LOS routes
 
 // ✅ Finnaux Bridge Routes
 app.use('/api/finnaux', require('./routes/finnauxRoutes')); // ✅ Mounted Finnaux routes
+app.use('/api/webhook/finnaux', require('./routes/finnauxRoutes')); // ✅ Mounted Finnaux webhook alias
 
 // ✅ Application Audit Routes
 
@@ -184,8 +225,10 @@ if (cluster.isPrimary && process.env.NODE_ENV !== 'test') {
   logger.info(`Primary ${process.pid} is running. Forking ${numCPUs} workers for Load Balancing...`);
 
   // Start Background Workers ONLY on Primary to avoid duplicating Cron/LOS jobs
-  startLosWorker();
+  //startLosWorker();
   startFinnauxWorker();
+  // startFinnauxLoanSyncWorker(); // duplicate of the loan sync cron in startFinnauxWorker()
+  startBumchumWorker();
 
   // --- Dynamic IPC Global Traffic Controller ---
   const globalActiveTasks = new Map();

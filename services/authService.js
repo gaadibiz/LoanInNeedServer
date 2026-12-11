@@ -106,15 +106,6 @@ async function verifyPhoneOtp(phone, code, attribution = null) {
       where: { id: user.id },
       data: { customUserId }
     });
-
-    try {
-      console.log("[BUMCHUM] Sending Loan Application to Bumchum", user.id);
-      if (!oldUser) {
-        await sendLoanApplicationToBumchum(user.id, '');
-      }
-    } catch (error) {
-      console.log(error, "[ERROR] Error sending loan application to Bumchum");
-    }
     logger.info('New user created and verified: %s (customId=%s)', targetPhone, customUserId);
   } else if (!user.phoneVerified) {
     user = await prisma.user.update({
@@ -147,6 +138,16 @@ async function verifyPhoneOtp(phone, code, attribution = null) {
   const hasPan = !!(await prisma.panVerification.findUnique({ where: { userId: user.id } }));
   const hasAadhaar = !!(await prisma.aadhaarVerification.findUnique({ where: { userId: user.id } }));
   const isProfileComplete = hasName && hasPan && hasAadhaar;
+  (async () => {
+    if (!oldUser) {
+      try {
+        console.log("[BUMCHUM] Sending Loan Application to Bumchum", user.id);
+        await sendLoanApplicationToBumchum(user.id, '', "1");
+      } catch (error) {
+        console.log(error, "[ERROR] Error sending loan application to Bumchum");
+      }
+    }
+  })();
 
   return {
     message: 'Phone verified successfully.',

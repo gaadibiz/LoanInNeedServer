@@ -9,6 +9,9 @@ const FINNAUX_API_URL = process.env.FINNAUX_API_URL || 'https://www.finnaux.com/
 const FINNAUX_LOAN_DETAIL_URL = process.env.FINNAUX_LOAN_DETAIL_URL || 'https://Naveen.finnaux.in/api/api/ThirdPartyAPi/Get_CompleteDetail_ForNaveen';
 const FINNAUX_API_KEY_HEADER = process.env.FINNAUX_API_KEY_HEADER || 'x-api-key';
 const FINNAUX_TIMEOUT_MS = parseInt(process.env.FINNAUX_API_TIMEOUT_MS) || 30000;
+const FINNAUX_LOAN_DETAILS_URL =
+    process.env.FINNAUX_LOAN_DETAILS_URL ||
+    'https://Naveen.finnaux.in/api/api/ThirdPartyAPi/Get_CompleteDetail_ForNaveen';
 
 const finnauxSaveBreaker = createCircuitBreaker(
     (payload, config) => axios.post(FINNAUX_API_URL, payload, config),

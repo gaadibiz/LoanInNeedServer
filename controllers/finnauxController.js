@@ -9,8 +9,9 @@ const {
     syncAllFinnauxLoans
 } = require('../services/finnauxLoanSyncService');
 const { default: axios } = require('axios');
-const { updateLoanApplicationToBumchum } = require('../services/loanService');
+const { updateLoanApplicationToBumchum, updatedLoanApplicationToBumchum } = require('../services/loanService');
 const moment = require("moment-timezone");
+const UserModel = require('../models/userModel');
 
 /**
  * @desc    Rebuild and persist a job's rawRequest from current source data
@@ -349,6 +350,7 @@ const toFinnauxDateRangePayload = (user) => {
 const getFinnauxRawPayloads = asyncHandler(async (req, res) => {
     const id = req.params.id;
     const { from, to } = req.query;
+    // console.log("FETCHING FINNUAX DATA FOR : ", req.query, req.params)
 
     const hasId = !!id;
     const hasDateRange = !!from && !!to;
@@ -751,10 +753,10 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
 
     (async () => {
         try {
-            await updateLoanApplicationToBumchum({
-                user_id: finnauxLoanApplication.userId,
+            await updatedLoanApplicationToBumchum(updatedApplication.userId, updatedApplication.id, 3, {
+                user_id: updatedApplication.userId,
                 updated_by_source: 'FINNAUX',
-                id: finnauxLoanApplication.applicationId,
+                id: updatedApplication.id,
                 actual_status: updatedApplication.status,
                 reason: updatedApplication?.reason,
             })
@@ -973,3 +975,4 @@ module.exports = {
     getFinnauxLoanDetails,
     getFinnauxLoanDetailById
 };
+

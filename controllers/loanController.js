@@ -5,9 +5,11 @@ const { BadRequestError } = require('../GlobalExceptionHandler/exception');
 const { generateApplicationPdf, formatApplicationNumber } = require('../services/pdfService');
 const path = require('path');
 const { streamJsonArray } = require('../utils/streamExporter');
-const { createLoanApplication, sendLoanApplicationToBumchum } = require('../services/loanService');
+const { createLoanApplication, sendLoanApplicationToBumchum, checkBumchumBlockStatus } = require('../services/loanService');
 const { formatApplicationData } = require('../services/exportService');
-
+const UserModel = require('../models/userModel');
+const axios = require('axios');
+require('dotenv').config();
 let localActiveSubmissions = 0;
 const MAX_CONCURRENT_SUBMISSIONS = process.env.MAX_CONCURRENT_SUBMISSIONS ? parseInt(process.env.MAX_CONCURRENT_SUBMISSIONS) : 10;
 const ENABLE_SUBMISSION_LOAD_SHEDDING = process.env.ENABLE_SUBMISSION_LOAD_SHEDDING === 'true';
@@ -46,10 +48,10 @@ function releaseSubmissionSlot() {
  * @access  Private
  */
 const applyForLoan = asyncHandler(async (req, res) => {
-    const { loanAmount, purposeOfLoan, loanType, monthlyIncome  } = req.body;
+    const { loanAmount, purposeOfLoan, loanType, monthlyIncome } = req.body;
     const userId = req.user.id;
-     let ip =  req.body.ipAddress || req.headers['x-forwarded-for'] || req.connection.remoteAddress;
-    let ipAddress =  typeof ip === 'string' ? ip.split(',')[0].trim() : String(ip)
+    let ip = req.body.ipAddress || req.headers['x-forwarded-for'] || req.connection.remoteAddress;
+    let ipAddress = typeof ip === 'string' ? ip.split(',')[0].trim() : String(ip)
 
     const result = await createLoanApplication(userId, loanAmount, loanType, req.attribution, ipAddress);
 
@@ -120,7 +122,7 @@ const exportLoanApplications = asyncHandler(async (req, res) => {
     const toDate = new Date(to);
 
     if (isNaN(fromDate.getTime()) || isNaN(toDate.getTime())) {
-         throw new BadRequestError('Invalid date format for "from" or "to" parameters.');
+        throw new BadRequestError('Invalid date format for "from" or "to" parameters.');
     }
 
     const applicationIds = await prisma.loanApplication.findMany({
@@ -149,7 +151,7 @@ const exportLoanApplications = asyncHandler(async (req, res) => {
                 return (u.documents || []).some(d => d.docType === 'BANK_STATEMENT');
             });
         }
-        
+
         return Promise.all(validChunk.map(formatApplicationData));
     };
 
@@ -251,7 +253,7 @@ const updateLoanStatusFromLos = asyncHandler(async (req, res) => {
                 }
             }
         });
-        
+
         if (userWithApp && userWithApp.loanApplications.length > 0) {
             loanApplication = userWithApp.loanApplications[0];
         }
@@ -296,64 +298,159 @@ const updateLoanStatusFromLos = asyncHandler(async (req, res) => {
     });
 });
 
+/**
+ * Sends eligibility check lead data to Bumchum without requiring a saved LoanApplication.
+ */
+async function sendEligibilityLeadToBumchum(userId, payload = {}, ipAddress = '') {
+    if (!userId) return;
+
+    try {
+        const numericUserId = Number(userId);
+        const [user, aadhaarVerification, ipQualityDetail, addressDetail] = await Promise.all([
+            prisma.user.findUnique({
+                where: { id: numericUserId },
+                include: { panVerification: true }
+            }),
+            prisma.aadhaarVerification.findUnique({
+                where: { userId: numericUserId },
+                select: { aadhaarNumber: true }
+            }),
+            prisma.ipQualityDetail.findUnique({
+                where: { userId: numericUserId },
+                select: { ipAddress: true }
+            }),
+            prisma.addressDetail.findUnique({
+                where: { userId: numericUserId }
+            })
+        ]);
+
+        const resolvedCity = payload.city || addressDetail?.city || null;
+
+        let isBlocked = false;
+        try {
+            isBlocked = await checkBumchumBlockStatus({
+                aadhaarNumber: aadhaarVerification?.aadhaarNumber,
+                contactNumber: user?.phone,
+                email: user?.email,
+                panNumber: user?.panVerification?.panNumber,
+                ipAddress: ipAddress || payload?.ipAddress || ipQualityDetail?.ipAddress || ''
+            });
+        } catch (error) {
+            logger.error(`[BUMCHUM] Error checking block status in sendEligibilityLeadToBumchum for userId=${userId}: ${error?.message || error}`);
+        }
+
+        logger.info(`[ELIGIBILITY] Sending loan application to Bumchum for User ID: ${userId}`);
+        const saveLeadUrl = `${process.env.BUMCHUM_SAVE_LEAD_BASE_URL}/create-external-leads`;
+
+        await axios.post(saveLeadUrl, {
+            user: {
+                id: userId,
+                ...(user || {})
+            },
+            application: {
+                ...payload,
+                ...(resolvedCity ? { city: resolvedCity } : {}),
+                id: null
+            },
+            addressDetail: {
+                ...(addressDetail || {}),
+                ...(resolvedCity ? { city: resolvedCity } : {})
+            },
+            country_code: '+91',
+            id: null,
+            user_id: userId,
+            source: 'WEBSITE',
+            priority: 'HIGH',
+            form_name: 'LOAN_IN_NEED',
+            incoming_request: 'LOAN_IN_NEED',
+            category_name: 'Loan Application',
+            employment_type_uuid: payload.occupation === 'SALARIED'
+                ? 'e54e543d-a20e-47b5-8bf1-a087e910d92b'
+                : '3d9d2e30-2754-49f8-be31-3a14c1d720b7',
+            action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',
+            isBlacklisted: isBlocked ? '1' : '0',
+            ...payload,
+            ...(resolvedCity ? { city: resolvedCity } : {}),
+            stage: "2"
+        }, {
+            headers: {
+                'auth-Key': process.env.BUMCHUM_AUTH_KEY,
+                'Content-Type': 'application/json'
+            },
+            timeout: 15000
+        });
+    } catch (error) {
+        logger.error(`[BUMCHUM] Error sending eligibility lead for userId=${userId} to Bumchum: ${error?.message || error}`);
+    }
+}
+
 const checkEligibility = asyncHandler(async (req, res) => {
-    const { 
-        loanAmount, 
-        monthlySalaryRange, 
-        salaryReceivedIn, 
-        cibilScore, 
+    const {
+        loanAmount,
+        monthlySalaryRange,
+        salaryReceivedIn,
+        cibilScore,
         purposeOfLoan,
         occupation,
         city,
-        income, 
-        expense, 
-        tenure 
+        income,
+        expense,
+        tenure
     } = req.body;
+
+    let responsePayload = null;
 
     // Signup-style Eligibility Check
     // Now we use the new payload format coming from the frontend Step 2
     if (monthlySalaryRange || salaryReceivedIn || occupation) {
-        // We log or process the new fields
         logger.info(`[ELIGIBILITY] Checking for User - Amount: ${loanAmount}, Salary: ${monthlySalaryRange}, ReceivedIn: ${salaryReceivedIn}, Occ: ${occupation}, City: ${city}`);
-        
+
         if (
-            salaryReceivedIn !== "Bank Transfer" || 
+            salaryReceivedIn !== "Bank Transfer" ||
             monthlySalaryRange === "Less than Rs.25,000/-"
         ) {
-            return res.status(200).json({
+            responsePayload = {
                 eligible: false,
                 reason: "Does not meet basic criteria."
-            });
+            };
+        } else {
+            responsePayload = {
+                eligible: true,
+                message: "Eligible for next steps."
+            };
         }
-        return res.status(200).json({
-            eligible: true,
-            message: "Eligible for next steps."
-        });
-    }
-
-    // Calculator-style Eligibility Check
-    if (income !== undefined && expense !== undefined && tenure !== undefined) {
+    } else if (income !== undefined && expense !== undefined && tenure !== undefined) {
+        // Calculator-style Eligibility Check
         const expenseAmount = (income * expense) / 100;
         const netIncome = income - expenseAmount;
         const maxEmi = netIncome * 0.4; // 40% EMI rule
         const totalMonths = tenure * 12;
         const eligibleLoanAmount = maxEmi * totalMonths;
 
-        return res.status(200).json({
+        responsePayload = {
             eligible: true,
             eligibleAmount: eligibleLoanAmount > 0 ? eligibleLoanAmount : 0,
             emi: maxEmi > 0 ? maxEmi : 0
-        });
+        };
     }
 
-    return res.status(400).json({ error: "Invalid eligibility parameters provided." });
+    if (!responsePayload) {
+        return res.status(400).json({ error: "Invalid eligibility parameters provided." });
+    }
+
+    const rawIp = req.body.ipAddress || req.headers['x-forwarded-for'] || req.connection?.remoteAddress || req.ip || '';
+    const ipAddress = typeof rawIp === 'string' ? rawIp.split(',')[0].trim() : String(rawIp);
+
+    sendEligibilityLeadToBumchum(req.user?.id, req.body, ipAddress);
+
+    return res.status(200).json(responsePayload);
 });
 
-module.exports = { 
-    applyForLoan, 
-    getLoanStatus, 
-    exportLoanApplications, 
-    downloadApplicationPdf, 
+module.exports = {
+    applyForLoan,
+    getLoanStatus,
+    exportLoanApplications,
+    downloadApplicationPdf,
     updateLoanStatusFromLos,
     checkEligibility
 };

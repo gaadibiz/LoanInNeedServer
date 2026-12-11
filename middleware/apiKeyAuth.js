@@ -3,7 +3,7 @@ const logger = require('../utils/logger');
 
 const verifyApiKey = (req, res, next) => {
     const authHeader = req.headers.authorization;
-    
+
     if (!authHeader || !authHeader.startsWith('Key ')) {
         logger.warn('Missing or invalid Authorization header for API Key route');
         throw new UnauthorizedError('Unauthorized: Missing or invalid API Key format. Expected "Key <your_api_key>"');
