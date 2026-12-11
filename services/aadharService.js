@@ -145,24 +145,10 @@ class AadhaarService {
    * Generate a Digilocker consent URL via Signzy and record the requestId
    * against the user so the frontend can later resolve it after redirect.
    * @param {number} userId
-   * @param {string} aadhaarNumber
+   * @param {string} [aadhaarNumber] - Optional in Digilocker 2.0 flow
    * @param {Object} [options]
    */
-  async requestDigilockerUrl(userId, aadhaarNumber, options = {}) {
-    if (!aadhaarNumber) {
-      throw new BadRequestError("Aadhaar number is required");
-    }
-
-    const cleanedNumber = aadhaarNumber.toString().replace(/\s/g, '');
-
-    if (!this.validateAadhaarFormat(cleanedNumber)) {
-      throw new BadRequestError("Invalid Aadhaar number format. Must be 12 digits starting with 2-9");
-    }
-
-    const existingAadhaar = await AadhaarModel.findByAadhaarNumber(cleanedNumber);
-    if (existingAadhaar && existingAadhaar.userId !== userId) {
-      throw new BadRequestError("This Aadhaar number is already registered with another account.");
-    }
+  async requestDigilockerUrl(userId, options = {}) {
 
     let digilockerDetails = await signzyService.createDigilockerUrl(userId, options);
     await UserModel.updateUser(userId, {
@@ -170,12 +156,11 @@ class AadhaarService {
       digilockerStatus: 'URL_CREATED',
     });
 
+
     let aadhaarDetails = await AadhaarModel.findByUserId(userId);
     try {
       if (aadhaarDetails) {
-        await AadhaarModel.updateAadhaarRecord(userId, { aadhaarNumber: cleanedNumber, verified: false, verifiedAt: null });
-      } else {
-        await AadhaarModel.createAadhaarRecord(userId, cleanedNumber);
+        await AadhaarModel.updateAadhaarRecord(userId, { aadhaarNumber: aadhaarDetails.aadhaarNumber, verified: false, verifiedAt: null });
       }
     } catch (err) {
       if (err.code === 'P2002') {
@@ -183,7 +168,6 @@ class AadhaarService {
       }
       throw err;
     }
-
     logger.info(`[DIGILOCKER] URL created for user ${userId}, requestId=${digilockerDetails.requestId}`);
 
     return digilockerDetails;
@@ -196,8 +180,8 @@ class AadhaarService {
    * the requestId already stored on this user, fetch the e-Aadhaar via
    * Signzy, and persist it.
    */
-  async handleDigilockerCallback(userId, status, aadhaarNumber) {
-    let requestId = (await UserModel.findUserById(userId)).digilockerRequestId;
+  async handleDigilockerCallback(userId, status, aadhaarNumber = null) {
+    let requestId = (await UserModel.findUserById(userId))?.digilockerRequestId;
     if (!requestId) throw new BadRequestError('requestId is required');
 
     const user = await UserModel.findUserById(userId);
@@ -211,7 +195,7 @@ class AadhaarService {
 
     let eAadhaar;
     try {
-      eAadhaar = await signzyService.getEAadhaarDetails(requestId, aadhaarNumber);
+      eAadhaar = await signzyService.getEAadhaarDetails(requestId);
     } catch (err) {
       await UserModel.updateUser(user.id, { digilockerStatus: 'FETCH_FAILED' });
       logger.error(`[DIGILOCKER] Get e-Aadhaar failed for user ${user.id}, requestId=${requestId}: ${err.message}`);
@@ -220,7 +204,12 @@ class AadhaarService {
 
     try {
       await prisma.$transaction(async (tx) => {
-        await AadhaarModel.saveEAadhaarDetails(user.id, eAadhaar, tx);
+        const existingAadhaar = await AadhaarModel.findByUserId(user.id, tx);
+        const resolvedNumber = existingAadhaar?.aadhaarNumber || (aadhaarNumber && /^[2-9]\d{11}$/.test(String(aadhaarNumber).replace(/\s/g, '')) ? String(aadhaarNumber).replace(/\s/g, '') : `TEMP_${user.id}`);
+        const maskedAadharNumber = eAadhaar.uid ? String(eAadhaar.uid) : null;
+
+        await AadhaarModel.saveEAadhaarDetails(user.id, { ...eAadhaar, uid: resolvedNumber, maskedAadharNumber }, tx);
+        logger.info(`[DIGILOCKER] Digilocker e-Aadhaar details saved for user ${user.id} (aadhaarNumber: ${resolvedNumber}, maskedAadharNumber: ${maskedAadharNumber})`);
 
         const { splitAddress = {} } = eAadhaar;
 
@@ -299,7 +288,7 @@ class AadhaarService {
 
     logger.info(`[DIGILOCKER] e-Aadhaar fetched and saved for user ${user.id}`);
 
-    return { userId: user.id, saved: true, data: eAadhaar };
+    return { userId: user.id, saved: true, maskedAadharNumber, data: eAadhaar };
   }
 }
 

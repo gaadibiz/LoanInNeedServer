@@ -23,6 +23,10 @@ exports.uploadDocument = async (req, res) => {
     const { type } = req.params;
 
     if (!file) throw new Error("No file uploaded");
+    console.log(
+      type,
+      "----->"
+    )
 
     const result = await DocumentVerificationService.uploadDocument(userId, file, type);
 

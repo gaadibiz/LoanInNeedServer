@@ -11,6 +11,7 @@ const s3Client = require('../utils/s3Client');
 const { PutObjectCommand } = require('@aws-sdk/client-s3');
 const { checkAndPushBumchumIfReady } = require('./loanService');
 const sharp = require('sharp');
+const ocrService = require('./ocrService');
 
 const UPLOAD_BUCKET = 'Documents';
 
@@ -50,6 +51,7 @@ class DocumentVerificationService {
     let compressedBuffer = fileBuffer;
     let base64Data;
 
+<<<<<<< HEAD
     // if (file.mimetype.startsWith('image/')) {
     //   try {
     //     compressedBuffer = await sharp(fileBuffer)
@@ -68,6 +70,26 @@ class DocumentVerificationService {
     //     base64Data = encodeBufferToBase64(fileBuffer, file.mimetype, false);
     //   }
     // } else {
+=======
+    if (file.mimetype.startsWith('image/')) {
+      try {
+        compressedBuffer = await sharp(fileBuffer)
+          .resize({
+            width: 1600,
+            withoutEnlargement: true,
+          })
+          .jpeg({
+            quality: 70,
+            mozjpeg: true,
+          })
+          .toBuffer();
+        base64Data = compressedBuffer.toString('base64');
+      } catch (sharpError) {
+        logger.warn(`[UPLOAD_COMPRESSOR] Sharp failed to compress image: ${sharpError.message}`);
+        base64Data = encodeBufferToBase64(fileBuffer, file.mimetype, false);
+      }
+    } else {
+>>>>>>> 1aa009422d0833fcd1a59614a870ee453265fbaf
       base64Data = encodeBufferToBase64(fileBuffer, file.mimetype, false);
    // }
 
@@ -123,6 +145,72 @@ class DocumentVerificationService {
     });
 
     document.base64Data = base64Data;
+    // 7.1 Auto-Extract Aadhaar Number via OCR for AADHAAR docType
+    if (docType === 'AADHAAR') {
+      try {
+        console.log("EXTRACTION---------->")
+        const ocrResult = await ocrService.extractAadhaar({
+          buffer: compressedBuffer || fileBuffer,
+          mimetype: file.mimetype,
+          publicUrl,
+          base64: base64Data
+        });
+
+        console.log(ocrResult, "------>")
+        const rawNum = ocrResult?.aadhaar_number
+        const cleanedAadhaar = rawNum ? String(rawNum).replace(/\D/g, '') : null;
+
+        if (cleanedAadhaar && /^[2-9]\d{11}$/.test(cleanedAadhaar)) {
+          // Check uniqueness across users
+          const existing = await tx.aadhaarVerification.findFirst({
+            where: {
+              aadhaarNumber: cleanedAadhaar,
+              userId: { not: parseInt(userId) }
+            }
+          });
+
+          if (existing) {
+            throw new BadRequestError('This Aadhaar number is already registered with another account.');
+          }
+
+          const user = await tx.user.findUnique({ where: { id: parseInt(userId) } });
+          const isDigilockerVerified = user?.digilockerStatus === 'CONSENT_COMPLETED';
+
+          await tx.aadhaarVerification.upsert({
+            where: { userId: parseInt(userId) },
+            create: {
+              userId: parseInt(userId),
+              aadhaarNumber: cleanedAadhaar,
+              verified: true,
+              verifiedAt: new Date(),
+              name: ocrResult.name || user?.name || null,
+              dob: ocrResult.dob || (user?.dob ? user.dob.toISOString().split('T')[0] : null),
+              gender: ocrResult.gender || (user?.gender ? String(user.gender) : null),
+              address: ocrResult.address || null,
+              aadhaarJpegUrl: publicUrl,
+              eAadhaarFetchedAt: isDigilockerVerified ? new Date() : null
+            },
+            update: {
+              aadhaarNumber: cleanedAadhaar,
+            }
+          });
+
+          document.extractedAadhaar = {
+            aadhaarNumber: cleanedAadhaar,
+            ...ocrResult
+          };
+
+          logger.info('✅ [OCR] Aadhaar number %s successfully extracted and saved for userId=%s', cleanedAadhaar, userId);
+        } else {
+          logger.warn('⚠️ [OCR] Could not extract valid 12-digit Aadhaar number from uploaded document for userId=%s', userId);
+        }
+      } catch (ocrErr) {
+        if (ocrErr instanceof BadRequestError) {
+          throw ocrErr;
+        }
+        logger.error('❌ [OCR] Error during Aadhaar OCR processing for userId=%s: %s', userId, ocrErr.message);
+      }
+    }
 
     // 8. Cleanup Temp File
     if (file.path) {

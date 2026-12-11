@@ -25,45 +25,43 @@ const verifyApiKey = (req, res, next) => {
     next();
 };
 
+const extractApiKeyToken = (rawHeader) => {
+    if (!rawHeader || typeof rawHeader !== 'string') return null;
+    const trimmed = rawHeader.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith('Key ')) return trimmed.slice(4).trim();
+    if (trimmed.startsWith('Bearer ')) return trimmed.slice(7).trim();
+    return trimmed;
+};
+
 /**
- * Flexible authentication middleware for external Webhooks (e.g. Finnaux).
- * Supports:
- * - Header: x-api-key: <key>
- * - Header: Authorization: Key <key>
- * - Header: Authorization: Bearer <key>
- * - Header: Authorization: <key>
+ * Middleware for Finnaux inbound webhooks & sync endpoints.
+ * Accepts either `x-api-key: Key <token>` or `Authorization: Key <token>`
+ * (or raw token) matching FINNAUX_WEBHOOK_KEY / EXPORT_API_KEY.
  */
-const verifyWebhookAuth = (req, res, next) => {
-    const headerKey = req.headers['x-api-key'] || req.headers['x-webhook-key'];
-    const authHeader = req.headers.authorization;
-    let token = headerKey || authHeader || null;
+const verifyFinnauxWebhookAuth = (req, res, next) => {
+    const rawHeader = req.headers['x-api-key'] || req.headers.authorization;
+    const token = extractApiKeyToken(rawHeader);
+    const expectedKey = extractApiKeyToken(
+        process.env.FINNAUX_WEBHOOK_KEY
+        || process.env.FINNAUX_LOAN_DETAIL_API_KEY
+        || process.env.EXPORT_API_KEY
+    );
 
-    if (token) {
-        token = String(token).trim();
-        // Strip 'Key ' or 'Bearer ' prefix if passed in x-api-key or Authorization
-        if (/^(key|bearer)\s+/i.test(token)) {
-            token = token.replace(/^(key|bearer)\s+/i, '').trim();
-        }
+    if (!expectedKey) {
+        logger.error('FINNAUX_WEBHOOK_KEY / EXPORT_API_KEY is not configured in environment variables');
+        throw new Error('Server misconfiguration: Finnaux webhook API Key not set');
     }
 
-    const expectedKeys = [
-        process.env.FINNAUX_WEBHOOK_KEY,
-        process.env.EXPORT_API_KEY,
-        process.env.FINNAUX_API_KEY
-    ].filter(Boolean);
-
-    if (expectedKeys.length === 0) {
-        logger.error('[WEBHOOK AUTH] No API/Webhook key configured in environment variables');
-        throw new Error('Server misconfiguration: Webhook API Key not set');
-    }
-
-    if (!token || !expectedKeys.includes(token)) {
-        logger.warn(`[WEBHOOK AUTH] Unauthorized webhook call attempt from IP ${req.ip || req.connection?.remoteAddress || 'UNKNOWN'}`);
-        throw new UnauthorizedError('Unauthorized: Missing or invalid API Key (expected x-api-key or Authorization header)');
+    if (!token || token !== expectedKey) {
+        logger.warn('Missing or invalid Finnaux webhook API Key');
+        return res.status(401).json({
+            success: false,
+            message: 'Unauthorized: Missing or invalid API Key (expected x-api-key or Authorization header)'
+        });
     }
 
     next();
 };
 
-module.exports = { verifyApiKey, verifyWebhookAuth };
-
+module.exports = { verifyApiKey, verifyFinnauxWebhookAuth };

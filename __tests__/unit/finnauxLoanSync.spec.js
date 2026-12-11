@@ -1,312 +1,333 @@
-const {
-    mapLoanStatus,
-    normalizeFinnauxLoanRecord,
-    syncSingleFinnauxLoan,
-    syncAllFinnauxLoans
-} = require('../../services/finnauxLoanSyncService');
-const { handleFinnauxWebhook } = require('../../controllers/finnauxController');
-const prisma = require('../../utils/prismaClient');
-const loanService = require('../../services/loanService');
-const finnauxApiClient = require('../../services/finnauxApiClient');
-
 jest.mock('../../utils/prismaClient', () => ({
     loanApplication: {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
         update: jest.fn()
     },
-    finnauxIntegrationJob: {
+    finnauxLoanDetail: {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
+        findMany: jest.fn(),
+        count: jest.fn(),
+        upsert: jest.fn(),
         update: jest.fn()
     },
-    finnauxSyncLog: {
-        create: jest.fn()
-    },
-    loan: {
-        findFirst: jest.fn(),
-        update: jest.fn(),
-        create: jest.fn()
-    },
-    user: {
-        findFirst: jest.fn()
+    finnauxIntegrationJob: {
+        updateMany: jest.fn()
     }
+}));
+
+jest.mock('../../services/finnauxApiClient', () => ({
+    sendApplicationToFinnaux: jest.fn(),
+    fetchFinnauxLoanDetails: jest.fn()
 }));
 
 jest.mock('../../services/loanService', () => ({
     updateLoanApplicationToBumchum: jest.fn()
 }));
 
-jest.mock('../../services/finnauxApiClient', () => ({
-    fetchFinnauxLoanDetails: jest.fn(),
-    sendApplicationToFinnaux: jest.fn()
-}));
+const prisma = require('../../utils/prismaClient');
+const { fetchFinnauxLoanDetails } = require('../../services/finnauxApiClient');
+const { updateLoanApplicationToBumchum } = require('../../services/loanService');
+const {
+    normalizeFinnauxLoanRecord,
+    mapFinnauxLoanStatus,
+    hasLoanDetailChanged,
+    syncSingleFinnauxLoan,
+    syncAllFinnauxLoans
+} = require('../../services/finnauxLoanSyncService');
+const { verifyFinnauxWebhookAuth } = require('../../middleware/apiKeyAuth');
+const finnauxController = require('../../controllers/finnauxController');
+
+const SAMPLE_FINNAUX_RECORD = {
+    loanId: 116,
+    ApplicationNumber: 'APMUM00090',
+    loanNumber: 'NFPL0000021',
+    crmLoanId: '574',
+    loanDate: '2026-08-25',
+    dueDate: '2026-10-01',
+    loanAmount: 8000.0,
+    productName: 'PAY DAY LOAN',
+    interestAmountAsOnDate: 2812.0,
+    overdueInterest: 3876.0,
+    netPayableAmount: 14688.0,
+    lastReceiptAmount: 2000.0,
+    lastReceiptDate: '2026-11-02',
+    totalAmountReceived: 8000.0,
+    currentOutstandingAmount: 6688.0,
+    loanStatus: 'Overdue',
+    cifNumber: 'CIF0000000115',
+    closureSettlementWriteOffDate: null,
+    agreementInterest: 2812.0
+};
 
 describe('Finnaux Loan Details Sync & 19-Field Webhook Tests', () => {
-    const sample19FieldRecord = {
-        loanId: 116,
-        ApplicationNumber: 'APMUM00090',
-        loanNumber: 'NFPL0000021',
-        crmLoanId: '574',
-        loanDate: '2026-08-25',
-        dueDate: '2026-10-01',
-        loanAmount: 8000.0,
-        productName: 'PAY DAY LOAN',
-        interestAmountAsOnDate: 2812.0,
-        overdueInterest: 3876.0,
-        netPayableAmount: 14688.0,
-        lastReceiptAmount: 2000.0,
-        lastReceiptDate: '2026-11-02',
-        totalAmountReceived: 8000.0,
-        currentOutstandingAmount: 6688.0,
-        loanStatus: 'Overdue',
-        cifNumber: 'CIF0000000115',
-        closureSettlementWriteOffDate: null,
-        agreementInterest: 2812.0
-    };
-
     beforeEach(() => {
         jest.clearAllMocks();
     });
 
-    describe('mapLoanStatus for 6 Finnaux statuses', () => {
-        it.each([
-            ['Live', 'IN_PROGRESS'],
-            ['Overdue', 'IN_PROGRESS'],
-            ['Partially Paid', 'IN_PROGRESS'],
+    describe('mapFinnauxLoanStatus', () => {
+        test.each([
+            ['Live', 'LIVE'],
+            ['Overdue', 'OVERDUE'],
+            ['Partially Paid', 'PARTIALLY_PAID'],
             ['Closed', 'CLOSED'],
-            ['Settled', 'CLOSED'],
-            ['Written-off', 'CLOSED']
+            ['Settled', 'SETTLED'],
+            ['Written-off', 'WRITTEN_OFF']
         ])('maps "%s" -> "%s"', (input, expected) => {
-            expect(mapLoanStatus(input)).toBe(expected);
+            expect(mapFinnauxLoanStatus(input)).toBe(expected);
+        });
+
+        test('returns null for unknown status', () => {
+            expect(mapFinnauxLoanStatus('Unknown')).toBeNull();
         });
     });
 
     describe('normalizeFinnauxLoanRecord', () => {
-        it('extracts all 19 fields accurately', () => {
-            const normalized = normalizeFinnauxLoanRecord(sample19FieldRecord);
-            expect(normalized).toEqual({
-                finnauxLoanId: 116,
-                applicationNumber: 'APMUM00090',
-                loanNumber: 'NFPL0000021',
-                crmLoanId: 574,
-                loanDate: '2026-08-25',
-                dueDate: '2026-10-01',
-                loanAmount: 8000,
-                productName: 'PAY DAY LOAN',
-                interestAmountAsOnDate: 2812,
-                overdueInterest: 3876,
-                netPayableAmount: 14688,
-                lastReceiptAmount: 2000,
-                lastReceiptDate: '2026-11-02',
-                totalAmountReceived: 8000,
-                currentOutstandingAmount: 6688,
-                loanStatus: 'Overdue',
-                cifNumber: 'CIF0000000115',
-                closureSettlementWriteOffDate: null,
-                agreementInterest: 2812
-            });
+        test('extracts all 19 fields accurately', () => {
+            const normalized = normalizeFinnauxLoanRecord(SAMPLE_FINNAUX_RECORD);
+            expect(normalized).toEqual(SAMPLE_FINNAUX_RECORD);
+            expect(Object.keys(normalized)).toHaveLength(19);
+        });
+    });
+
+    describe('hasLoanDetailChanged', () => {
+        test('returns false when all 19 fields match existing DB record', () => {
+            const normalized = normalizeFinnauxLoanRecord(SAMPLE_FINNAUX_RECORD);
+            const existing = {
+                ...normalized,
+                applicationNumber: normalized.ApplicationNumber
+            };
+            expect(hasLoanDetailChanged(existing, normalized)).toBe(false);
+        });
+
+        test('returns true when currentOutstandingAmount changes', () => {
+            const normalized = normalizeFinnauxLoanRecord(SAMPLE_FINNAUX_RECORD);
+            const existing = {
+                ...normalized,
+                applicationNumber: normalized.ApplicationNumber,
+                currentOutstandingAmount: 5000
+            };
+            expect(hasLoanDetailChanged(existing, normalized)).toBe(true);
         });
     });
 
     describe('syncSingleFinnauxLoan', () => {
-        it('updates DB and pushes all 19 fields to landmark_erp_api (Bumchum CRM)', async () => {
-            const mockApp = {
+        test('upserts FinnauxLoanDetail, updates LoanApplication, and pushes 19 fields to CRM', async () => {
+            prisma.loanApplication.findUnique.mockResolvedValue({
                 id: 574,
-                userId: 99,
-                loanAccountNumber: 'NFPL0000021',
-                finnauxApplicationNumber: 'APMUM00090',
-                status: 'PENDING',
-                loanAmount: 10000
-            };
-
-            prisma.loanApplication.findUnique.mockResolvedValue(mockApp);
-            prisma.loanApplication.update.mockResolvedValue({ ...mockApp, finnauxLoanAmount: 8000, updatedAt: new Date() });
-            prisma.finnauxIntegrationJob.findUnique.mockResolvedValue({ applicationId: 574, rawResponse: {} });
-            prisma.finnauxIntegrationJob.update.mockResolvedValue({});
-            prisma.finnauxSyncLog.create.mockResolvedValue({ id: 1 });
-            loanService.updateLoanApplicationToBumchum.mockResolvedValue();
-
-            const result = await syncSingleFinnauxLoan(sample19FieldRecord);
-
-            const updateData = prisma.loanApplication.update.mock.calls[0][0].data;
-            expect(updateData).toEqual(
-                expect.objectContaining({
-                    finnauxLoanId: 116,
-                    finnauxLoanAmount: 8000,
-                    finnauxLoanStatus: 'Overdue',
-                    finnauxMappedStatus: 'IN_PROGRESS',
-                    finnauxLastSyncSource: 'FINNAUX_SYNC_API'
-                })
-            );
-            expect(updateData.loanAmount).toBeUndefined();
-            expect(updateData.status).toBeUndefined();
-            expect(prisma.finnauxSyncLog.create).toHaveBeenCalled();
-
-            expect(result).toEqual(
-                expect.objectContaining({
-                    status: 'synced',
-                    applicationId: 574,
-                    finnauxLoanId: 116,
-                    loanStatus: 'Overdue',
-                    mappedStatus: 'IN_PROGRESS',
-                    crmSynced: true
-                })
-            );
-
-            expect(loanService.updateLoanApplicationToBumchum).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    user_id: 99,
-                    id: 574,
-                    crm_loan_id: 574,
-                    finnaux_loan_id: 116,
-                    updated_by_source: 'FINNAUX',
-                    sync_source: 'FINNAUX_SYNC_API',
-                    initial_loan_amount: 10000,
-                    finnaux_loan_amount: 8000,
-                    loan_amount: 8000,
-                    loan_number: 'NFPL0000021',
-                    finnaux_application_number: 'APMUM00090',
-                    product_name: 'PAY DAY LOAN',
-                    cif_number: 'CIF0000000115',
-                    agreement_interest: 2812,
-                    loan_status: 'Overdue',
-                    actual_status: 'IN_PROGRESS',
-                    net_payable_amount: 14688,
-                    current_outstanding_amount: 6688
-                })
-            );
-        });
-
-        it('returns unmatched when no local LoanApplication or crmLoanId exists', async () => {
-            prisma.loanApplication.findUnique.mockResolvedValue(null);
-            prisma.loanApplication.findFirst.mockResolvedValue(null);
-            prisma.finnauxIntegrationJob.findFirst.mockResolvedValue(null);
-
-            const result = await syncSingleFinnauxLoan({
-                ...sample19FieldRecord,
-                crmLoanId: null
+                userId: 42,
+                status: 'APPROVED',
+                reason: null
             });
-
-            expect(result.status).toBe('unmatched');
-            expect(loanService.updateLoanApplicationToBumchum).not.toHaveBeenCalled();
-        });
-    });
-
-    describe('syncAllFinnauxLoans', () => {
-        it('fetches both Active and Closed loans and aggregates results', async () => {
-            finnauxApiClient.fetchFinnauxLoanDetails
-                .mockResolvedValueOnce({ success: true, data: [sample19FieldRecord] })
-                .mockResolvedValueOnce({
-                    success: true,
-                    data: [
-                        {
-                            ...sample19FieldRecord,
-                            loanId: 117,
-                            crmLoanId: '575',
-                            loanStatus: 'Written-off',
-                            currentOutstandingAmount: 0,
-                            closureSettlementWriteOffDate: '2026-11-30'
-                        }
-                    ]
-                });
-
-            prisma.loanApplication.findUnique.mockImplementation(async ({ where }) => ({
-                id: where.id,
-                userId: 100,
-                status: 'IN_PROGRESS',
-                loanAmount: 8000
-            }));
-            prisma.loanApplication.update.mockImplementation(async ({ where, data }) => ({
-                id: where.id,
-                userId: 100,
-                ...data
-            }));
-            prisma.finnauxIntegrationJob.findUnique.mockResolvedValue(null);
-            prisma.loan.findFirst.mockResolvedValue(null);
-            loanService.updateLoanApplicationToBumchum.mockResolvedValue();
-
-            const summary = await syncAllFinnauxLoans();
-
-            expect(finnauxApiClient.fetchFinnauxLoanDetails).toHaveBeenCalledTimes(2);
-            expect(finnauxApiClient.fetchFinnauxLoanDetails).toHaveBeenNthCalledWith(1, {
-                LoanType: 'Active',
-                LoanId: 0,
-                ToDate: ''
-            });
-            expect(finnauxApiClient.fetchFinnauxLoanDetails).toHaveBeenNthCalledWith(2, {
-                LoanType: 'Closed',
-                LoanId: 0,
-                ToDate: ''
-            });
-            expect(summary.totalFetched).toBe(2);
-            expect(summary.syncedCount).toBe(2);
-            expect(summary.failedCount).toBe(0);
-        });
-    });
-
-    describe('handleFinnauxWebhook with 19-field closure/write-off payload', () => {
-        it('accepts crmLoanId and Written-off status on loan.closure event', async () => {
-            const mockApp = {
-                id: 574,
-                userId: 99,
-                loanAccountNumber: 'NFPL0000021',
-                finnauxApplicationNumber: 'APMUM00090',
-                status: 'IN_PROGRESS',
-                loanAmount: 8000,
-                user: { id: 99, name: 'Test User' }
-            };
-
-            prisma.loanApplication.findUnique.mockResolvedValue(mockApp);
+            prisma.finnauxLoanDetail.findUnique.mockResolvedValue(null);
+            prisma.finnauxLoanDetail.upsert.mockResolvedValue({ id: 1, finnauxLoanId: 116 });
             prisma.loanApplication.update.mockResolvedValue({
-                ...mockApp,
-                finnauxMappedStatus: 'CLOSED',
-                finnauxLoanStatus: 'Written-off',
-                updatedAt: new Date()
+                id: 574,
+                userId: 42,
+                status: 'OVERDUE',
+                reason: null
             });
-            prisma.finnauxIntegrationJob.findUnique.mockResolvedValue({ applicationId: 574 });
-            prisma.finnauxIntegrationJob.update.mockResolvedValue({});
-            prisma.finnauxSyncLog.create.mockResolvedValue({ id: 3 });
-            loanService.updateLoanApplicationToBumchum.mockResolvedValue();
+            prisma.finnauxIntegrationJob.updateMany.mockResolvedValue({ count: 1 });
+            updateLoanApplicationToBumchum.mockResolvedValue(true);
+            prisma.finnauxLoanDetail.update.mockResolvedValue({ id: 1 });
 
-            const req = {
-                headers: {},
-                body: {
-                    event: 'loan.closure',
-                    ...sample19FieldRecord,
-                    loanStatus: 'Written-off',
-                    currentOutstandingAmount: 0,
-                    closureSettlementWriteOffDate: '2026-11-30'
-                }
-            };
-            const res = {
-                status: jest.fn().mockReturnThis(),
-                json: jest.fn().mockReturnThis()
-            };
+            const result = await syncSingleFinnauxLoan(SAMPLE_FINNAUX_RECORD);
 
-            await handleFinnauxWebhook(req, res);
+            expect(result.matched).toBe(true);
+            expect(result.applicationId).toBe(574);
+            expect(result.mappedStatus).toBe('OVERDUE');
+            expect(result.crmSynced).toBe(true);
+
+            expect(prisma.finnauxLoanDetail.upsert).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    where: { finnauxLoanId: 116 },
+                    create: expect.objectContaining({
+                        finnauxLoanId: 116,
+                        applicationId: 574,
+                        applicationNumber: 'APMUM00090',
+                        loanNumber: 'NFPL0000021',
+                        currentOutstandingAmount: 6688.0,
+                        loanStatus: 'Overdue'
+                    })
+                })
+            );
 
             expect(prisma.loanApplication.update).toHaveBeenCalledWith(
                 expect.objectContaining({
                     where: { id: 574 },
                     data: expect.objectContaining({
-                        finnauxMappedStatus: 'CLOSED',
-                        finnauxLoanStatus: 'Written-off'
+                        status: 'OVERDUE',
+                        loanAccountNumber: 'NFPL0000021',
+                        finnauxApplicationNumber: 'APMUM00090'
                     })
                 })
             );
+
+            expect(updateLoanApplicationToBumchum).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    user_id: 42,
+                    id: 574,
+                    updated_by_source: 'FINNAUX',
+                    actual_status: 'OVERDUE',
+                    approved_loan_amount: 8000.0,
+                    loan_start_date: '2026-08-25',
+                    loan_end_date: '2026-10-01',
+                    loan_account_number: 'NFPL0000021',
+                    extras: expect.objectContaining({
+                        finnauxLoanId: 116,
+                        loanStatus: 'Overdue',
+                        currentOutstandingAmount: 6688.0,
+                        finnaux_loan_details: SAMPLE_FINNAUX_RECORD
+                    })
+                })
+            );
+        });
+
+        test('saves FinnauxLoanDetail even when no local LoanApplication matches', async () => {
+            prisma.loanApplication.findUnique.mockResolvedValue(null);
+            prisma.loanApplication.findFirst.mockResolvedValue(null);
+            prisma.finnauxLoanDetail.findUnique.mockResolvedValue(null);
+            prisma.finnauxLoanDetail.upsert.mockResolvedValue({ id: 2, finnauxLoanId: 116 });
+
+            const result = await syncSingleFinnauxLoan(SAMPLE_FINNAUX_RECORD);
+
+            expect(result.matched).toBe(false);
+            expect(result.crmSynced).toBe(false);
+            expect(prisma.finnauxLoanDetail.upsert).toHaveBeenCalled();
+            expect(updateLoanApplicationToBumchum).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('syncAllFinnauxLoans', () => {
+        test('fetches Active and Closed loans and aggregates results', async () => {
+            const closedLoan = {
+                ...SAMPLE_FINNAUX_RECORD,
+                loanId: 117,
+                crmLoanId: '575',
+                loanStatus: 'Written-off',
+                currentOutstandingAmount: 0,
+                closureSettlementWriteOffDate: '2026-12-01'
+            };
+
+            fetchFinnauxLoanDetails
+                .mockResolvedValueOnce([SAMPLE_FINNAUX_RECORD])
+                .mockResolvedValueOnce([closedLoan]);
+
+            prisma.loanApplication.findUnique
+                .mockResolvedValueOnce({ id: 574, userId: 42, status: 'DISBUSTED' })
+                .mockResolvedValueOnce({ id: 575, userId: 43, status: 'DISBUSTED' });
+            prisma.finnauxLoanDetail.findUnique.mockResolvedValue(null);
+            prisma.finnauxLoanDetail.upsert.mockResolvedValue({ id: 1 });
+            prisma.loanApplication.update.mockImplementation(({ where, data }) =>
+                Promise.resolve({ id: where.id, userId: 42, status: data.status })
+            );
+            prisma.finnauxIntegrationJob.updateMany.mockResolvedValue({ count: 1 });
+            updateLoanApplicationToBumchum.mockResolvedValue(true);
+            prisma.finnauxLoanDetail.update.mockResolvedValue({ id: 1 });
+
+            const summary = await syncAllFinnauxLoans({ loanTypes: ['Active', 'Closed'] });
+
+            expect(summary.totalFetched).toBe(2);
+            expect(summary.syncedCount).toBe(2);
+            expect(summary.crmSyncedCount).toBe(2);
+            expect(summary.errors).toHaveLength(0);
+        });
+    });
+
+    describe('verifyFinnauxWebhookAuth middleware', () => {
+        const prevKey = process.env.FINNAUX_WEBHOOK_KEY;
+        beforeAll(() => {
+            process.env.FINNAUX_WEBHOOK_KEY = 'paromita$432';
+        });
+        afterAll(() => {
+            process.env.FINNAUX_WEBHOOK_KEY = prevKey;
+        });
+
+        test('accepts x-api-key: Key paromita$432', () => {
+            const req = { headers: { 'x-api-key': 'Key paromita$432' } };
+            const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+            const next = jest.fn();
+
+            verifyFinnauxWebhookAuth(req, res, next);
+            expect(next).toHaveBeenCalled();
+        });
+
+        test('accepts Authorization: Key paromita$432', () => {
+            const req = { headers: { authorization: 'Key paromita$432' } };
+            const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+            const next = jest.fn();
+
+            verifyFinnauxWebhookAuth(req, res, next);
+            expect(next).toHaveBeenCalled();
+        });
+
+        test('rejects invalid key with 401', () => {
+            const req = { headers: { 'x-api-key': 'Key wrong' } };
+            const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+            const next = jest.fn();
+
+            verifyFinnauxWebhookAuth(req, res, next);
+            expect(next).not.toHaveBeenCalled();
+            expect(res.status).toHaveBeenCalledWith(401);
+        });
+    });
+
+    describe('handleFinnauxLoanWebhook controller', () => {
+        test('processes 19-field closure/write-off payload', async () => {
+            const payload = {
+                ...SAMPLE_FINNAUX_RECORD,
+                loanStatus: 'Written-off',
+                currentOutstandingAmount: 0,
+                closureSettlementWriteOffDate: '2026-12-01'
+            };
+
+            prisma.loanApplication.findUnique.mockResolvedValue({
+                id: 574,
+                userId: 42,
+                status: 'DISBUSTED'
+            });
+            prisma.finnauxLoanDetail.findUnique.mockResolvedValue(null);
+            prisma.finnauxLoanDetail.upsert.mockResolvedValue({ id: 1, finnauxLoanId: 116 });
+            prisma.loanApplication.update.mockResolvedValue({
+                id: 574,
+                userId: 42,
+                status: 'WRITTEN_OFF'
+            });
+            prisma.finnauxIntegrationJob.updateMany.mockResolvedValue({ count: 1 });
+            updateLoanApplicationToBumchum.mockResolvedValue(true);
+            prisma.finnauxLoanDetail.update.mockResolvedValue({ id: 1 });
+
+            const req = { body: payload };
+            const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+            const next = jest.fn();
+
+            await finnauxController.handleFinnauxLoanWebhook(req, res, next);
+
             expect(res.status).toHaveBeenCalledWith(200);
             expect(res.json).toHaveBeenCalledWith(
                 expect.objectContaining({
                     success: true,
-                    event: 'loan.closure',
-                    data: expect.objectContaining({
-                        applicationId: 574,
-                        status: 'CLOSED',
-                        rawLoanStatus: 'Written-off'
-                    })
+                    data: expect.arrayContaining([
+                        expect.objectContaining({
+                            finnauxLoanId: 116,
+                            mappedStatus: 'WRITTEN_OFF',
+                            crmSynced: true
+                        })
+                    ])
                 })
             );
+        });
+
+        test('rejects invalid loanStatus with BadRequestError', async () => {
+            const req = {
+                body: { ...SAMPLE_FINNAUX_RECORD, loanStatus: 'InvalidStatus' }
+            };
+            const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+            const next = jest.fn();
+
+            await finnauxController.handleFinnauxLoanWebhook(req, res, next);
+            expect(next).toHaveBeenCalledWith(expect.any(Error));
         });
     });
 });

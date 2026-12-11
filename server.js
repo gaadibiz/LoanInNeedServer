@@ -76,7 +76,9 @@ app.get('/', (req, res) => {
 
 // Enable CORS with strict Origin enforcement
 const allowedOrigins = [
-  'talkapiprod.bumchumfinserve.com', // Local Frontend (Next.js default)
+  'https://talkapiprod.bumchumfinserve.com',
+  'http://localhost:3000', // Local Frontend (Next.js default)
+  'http://localhost:5173', // Local Frontend (Vite default)
   'https://loaninneed.vercel.app', // Production Frontend
   'https://seahorse-app-92emo.ondigitalocean.app', // DigitalOcean Frontend
   'https://loaninneed.in', // New Production Frontend

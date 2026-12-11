@@ -93,8 +93,12 @@ class SignZyService {
    * @param {number} userId
    * @returns {Promise<{ url: string, requestId: string }>}
    */
-  async createDigilockerUrl(userId) {
+  async createDigilockerUrl(userId, options = {}) {
     const consentValidTill = Math.floor(Date.now() / 1000) + 600;
+
+    const callbackUrl = `https://screensavers-associations-commerce-optics.trycloudflare.com/api/auth/aadhaar/save-verified-adhaar-details`
+    const successRedirectUrl = "https://loaninneed.in/digilocker/callback/success";
+    const failureRedirectUrl = "https://loaninneed.in/digilocker/callback/failure";
 
     try {
       const response = await this.digilockerRequestUrlBreaker.fire(
@@ -102,11 +106,11 @@ class SignZyService {
           "signup": true,
           "redirectUrl": "https://www.signzy.com/",
           "redirectTime": "1",
-          "callbackUrl": "https://be-prod.bumchumfinserve.com/api/auth/aadhaar/save-verified-adhaar-details",
-          "successRedirectUrl": "https://loaninneed.in/digilocker/callback/success",
-          "successRedirectTime": "5",
-          "failureRedirectUrl": "https://loaninneed.in/digilocker/callback/failure",
-          "failureRedirectTime": "5",
+          "callbackUrl": callbackUrl,
+          "successRedirectUrl": successRedirectUrl,
+          "successRedirectTime": options.successRedirectTime || "5",
+          "failureRedirectUrl": failureRedirectUrl,
+          "failureRedirectTime": options.failureRedirectTime || "5",
           "logoVisible": "true",
           "logo": "https://enr-biolerplate-7may26.s3.ap-south-1.amazonaws.com/company_outlet_logo/navneen_2026-08-22_04-25-56.jpeg",
           "supportEmailVisible": "true",
@@ -153,19 +157,18 @@ class SignZyService {
    * @param {string} requestId
    * @returns {Promise<Object>} flattened e-Aadhaar fields + rawResponse for audit
    */
-  async getEAadhaarDetails(requestId, aadhaarNumber) {
+  async getEAadhaarDetails(requestId) {
     try {
       const response = await this.digilockerGetEAadhaarBreaker.fire({
         requestId,
         extraDigitalCertificateParams: true,
         getBase64Files: true,
-        getEAadhaarPdf: true,
         getEAadhaarJpeg: true,
       });
 
       const result = response?.data?.result;
 
-      if (!result?.uid) {
+      if (!result) {
         throw new BadRequestError('Signzy did not return e-Aadhaar details');
       }
 
@@ -173,7 +176,7 @@ class SignZyService {
       const formattedDob = formatDobToYYYYMMDD(rawDob);
 
       return {
-        uid: aadhaarNumber,
+        uid: result.uid,
         name: result.name,
         dob: formattedDob,
         dateOfBirth: formattedDob,
