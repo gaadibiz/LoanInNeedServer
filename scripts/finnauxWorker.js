@@ -1,13 +1,17 @@
 const cron = require('node-cron');
 const logger = require('../utils/logger');
 const { processPendingFinnauxIntegrations } = require('../services/finnauxIntegrationService');
+const { syncAllFinnauxLoans } = require('../services/finnauxLoanSyncService');
+
+let isLoanSyncRunning = false;
 
 /**
- * Initializes the background worker for pushing data to Finnaux.
- * Runs every minute to sweep the `FinnauxIntegrationJob` queue.
+ * Initializes the background workers for Finnaux:
+ * 1. Outbound application push worker (runs every minute).
+ * 2. Inbound loan detail sync worker (polls Get_CompleteDetail_ForNaveen on schedule).
  */
 const startFinnauxWorker = () => {
-    logger.info('[FINNAUX WORKER] Initializing Cron Job (runs every minute)...');
+    logger.info('[FINNAUX WORKER] Initializing Outbound Cron Job (runs every minute)...');
 
     cron.schedule('* * * * *', async () => {
         try {
@@ -16,6 +20,30 @@ const startFinnauxWorker = () => {
             logger.error(`[FINNAUX WORKER] Fatal error in cron cycle: ${error.message}`);
         }
     });
+
+    if (process.env.FINNAUX_LOAN_SYNC_ENABLED !== 'false') {
+        const syncSchedule = process.env.FINNAUX_LOAN_SYNC_CRON || '*/15 * * * *';
+        logger.info(`[FINNAUX WORKER] Initializing Loan Detail Sync Cron Job (${syncSchedule})...`);
+
+        cron.schedule(syncSchedule, async () => {
+            if (isLoanSyncRunning) {
+                logger.warn('[FINNAUX WORKER] Skipping loan detail sync — previous cycle still running.');
+                return;
+            }
+            isLoanSyncRunning = true;
+            try {
+                await syncAllFinnauxLoans({
+                    loanTypes: ['Active', 'Closed'],
+                    pushToCrm: true,
+                    onlyIfChanged: true
+                });
+            } catch (error) {
+                logger.error(`[FINNAUX WORKER] Fatal error in loan detail sync cycle: ${error.message}`);
+            } finally {
+                isLoanSyncRunning = false;
+            }
+        });
+    }
 };
 
 module.exports = {

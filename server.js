@@ -56,6 +56,7 @@ app.use('/api', globalLimiter); // Apply to all API routes
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 // Enable CORS with specific options
 const allowedOrigins = [
+  'https://talkapiprod.bumchumfinserve.com',
   'http://localhost:3000', // Local Frontend (Next.js default)
   'http://localhost:5173', // Local Frontend (Vite default)
   'https://loaninneed.vercel.app', // Production Frontend

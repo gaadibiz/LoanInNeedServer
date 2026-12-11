@@ -304,6 +304,7 @@ model LoanApplication {
   user                     User                   @relation(fields: [userId], references: [id])
   losIntegrationJob        LosIntegrationJob?
   finnauxIntegrationJob    FinnauxIntegrationJob?
+  finnauxLoanDetail        FinnauxLoanDetail?
 
   @@index([userId])
   @@index([status, createdAt])
@@ -421,6 +422,11 @@ enum LoanStatus {
   IN_PROGRESS
   COMPLETED
   DISBUSTED
+  LIVE
+  OVERDUE
+  PARTIALLY_PAID
+  SETTLED
+  WRITTEN_OFF
 }
 
 enum EmploymentType {
@@ -540,4 +546,40 @@ model FinnauxIntegrationJob {
   @@index([userId])
   @@index([status, retryCount, updatedAt])
   @@index([createdAt])
+}
+
+model FinnauxLoanDetail {
+  id                            Int       @id @default(autoincrement())
+  finnauxLoanId                 Int       @unique
+  applicationId                 Int?      @unique
+  applicationNumber             String?
+  loanNumber                    String?
+  crmLoanId                     String?
+  loanDate                      String?
+  dueDate                       String?
+  loanAmount                    Float?
+  productName                   String?
+  interestAmountAsOnDate        Float?
+  overdueInterest               Float?
+  netPayableAmount              Float?
+  lastReceiptAmount             Float?
+  lastReceiptDate               String?
+  totalAmountReceived           Float?
+  currentOutstandingAmount      Float?
+  loanStatus                    String
+  cifNumber                     String?
+  closureSettlementWriteOffDate String?
+  agreementInterest             Float?
+  rawPayload                    Json?
+  lastSyncedAt                  DateTime  @default(now())
+  crmSyncedAt                   DateTime?
+  createdAt                     DateTime  @default(now())
+  updatedAt                     DateTime  @updatedAt
+
+  application LoanApplication? @relation(fields: [applicationId], references: [id])
+
+  @@index([applicationNumber])
+  @@index([loanNumber])
+  @@index([crmLoanId])
+  @@index([loanStatus])
 }

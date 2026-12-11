@@ -1,6 +1,10 @@
 # Node.js dependencies
 node_modules/
 
+scripts/
+reports/
+scratch/
+
 # Logs
 logs/
 *.log
@@ -10,6 +14,7 @@ yarn-error.log*
 
 # Environment variables
 .env
+.env.example
 
 DocumentArtifact/
 

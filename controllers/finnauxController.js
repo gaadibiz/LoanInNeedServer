@@ -3,6 +3,11 @@ const prisma = require('../utils/prismaClient');
 const logger = require('../utils/logger');
 const { NotFoundError, BadRequestError } = require('../GlobalExceptionHandler/exception');
 const { buildFinnauxJobPayload, getBase64Documents } = require('../services/finnauxIntegrationService');
+const {
+    VALID_FINNAUX_LOAN_STATUSES,
+    syncSingleFinnauxLoan,
+    syncAllFinnauxLoans
+} = require('../services/finnauxLoanSyncService');
 const { default: axios } = require('axios');
 const { updateLoanApplicationToBumchum } = require('../services/loanService');
 const moment = require("moment-timezone");
@@ -681,7 +686,10 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
         throw new BadRequestError('Both "id" and "status" are required in the request body.');
     }
 
-    const validStatuses = ['PENDING', 'APPROVED', 'REJECTED', 'CLOSED', 'HOLD', 'IN_PROGRESS', 'COMPLETED', 'DISBUSTED'];
+    const validStatuses = [
+        'PENDING', 'APPROVED', 'REJECTED', 'CLOSED', 'HOLD', 'IN_PROGRESS',
+        'COMPLETED', 'DISBUSTED', 'LIVE', 'OVERDUE', 'PARTIALLY_PAID', 'SETTLED', 'WRITTEN_OFF'
+    ];
     const uppercaseStatus = status.toUpperCase();
     if (!validStatuses.includes(uppercaseStatus)) {
         throw new BadRequestError(`Invalid status value. Must be one of: ${validStatuses.join(', ')}`);
@@ -756,9 +764,210 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
     })();
 });
 
+/**
+ * @desc    Real-time outbound webhook receiver from Finnaux for the 19-field
+ *          loan update payload (Loan Closer, Write-Off / Settlement, or live updates).
+ * @route   POST /api/finnaux/webhook/loan-update
+ * @access  Private (x-api-key / Authorization: Key)
+ */
+const handleFinnauxLoanWebhook = asyncHandler(async (req, res) => {
+    const body = req.body;
+    let records = [];
+
+    if (Array.isArray(body)) {
+        records = body;
+    } else if (body && Array.isArray(body.data)) {
+        records = body.data;
+    } else if (body && body.data && typeof body.data === 'object') {
+        records = [body.data];
+    } else if (body && typeof body === 'object' && Object.keys(body).length > 0) {
+        records = [body];
+    }
+
+    if (records.length === 0) {
+        throw new BadRequestError('Request body must contain a Finnaux loan detail object or data array.');
+    }
+
+    const validStatusLower = new Set(VALID_FINNAUX_LOAN_STATUSES.map((s) => s.toLowerCase()));
+    for (const rec of records) {
+        const loanId = rec.loanId ?? rec.LoanId;
+        const loanStatus = rec.loanStatus ?? rec.LoanStatus;
+        if (!loanId) {
+            throw new BadRequestError('Each Finnaux loan record must include "loanId".');
+        }
+        if (!loanStatus || !validStatusLower.has(String(loanStatus).trim().toLowerCase())) {
+            throw new BadRequestError(
+                `Invalid "loanStatus": "${loanStatus}". Must be one of: ${VALID_FINNAUX_LOAN_STATUSES.join(', ')}`
+            );
+        }
+    }
+
+    const results = [];
+    for (const rec of records) {
+        const result = await syncSingleFinnauxLoan(rec, { pushToCrm: true, onlyIfChanged: false });
+        results.push(result);
+    }
+
+    res.status(200).json({
+        success: true,
+        message: `Processed ${results.length} Finnaux loan webhook update(s) successfully.`,
+        data: results
+    });
+});
+
+/**
+ * @desc    Trigger manual sync from Finnaux Get_CompleteDetail_ForNaveen API.
+ * @route   POST /api/finnaux/loans/sync
+ * @access  Private (x-api-key / Authorization: Key)
+ */
+const syncFinnauxLoans = asyncHandler(async (req, res) => {
+    const {
+        loanType,
+        loanTypes,
+        loanId = 0,
+        crmLoanId = null,
+        applicationId = null,
+        toDate = '',
+        pushToCrm = true,
+        onlyIfChanged = false
+    } = req.body || {};
+
+    let typesToSync = ['Active', 'Closed'];
+    if (Array.isArray(loanTypes) && loanTypes.length > 0) {
+        typesToSync = loanTypes;
+    } else if (loanType) {
+        if (loanType !== 'Active' && loanType !== 'Closed') {
+            throw new BadRequestError('LoanType must be Active or Closed');
+        }
+        typesToSync = [loanType];
+    }
+
+    const summary = await syncAllFinnauxLoans({
+        loanTypes: typesToSync,
+        loanId: Number(loanId) || 0,
+        crmLoanId: crmLoanId ?? applicationId ?? null,
+        toDate: toDate || '',
+        pushToCrm: Boolean(pushToCrm),
+        onlyIfChanged: Boolean(onlyIfChanged)
+    });
+
+    res.status(200).json({
+        success: true,
+        message: 'Finnaux loan sync completed.',
+        summary
+    });
+});
+
+/**
+ * @desc    Fetch persisted FinnauxLoanDetail records from LoanInNeedServer DB.
+ * @route   GET /api/finnaux/loans/details
+ * @access  Private (API Key)
+ */
+const getFinnauxLoanDetails = asyncHandler(async (req, res) => {
+    const {
+        loanStatus,
+        applicationId,
+        crmLoanId,
+        loanNumber,
+        applicationNumber,
+        page = 1,
+        limit = 20
+    } = req.query;
+
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+    const parsedLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (parsedPage - 1) * parsedLimit;
+
+    const where = {};
+    if (loanStatus) where.loanStatus = loanStatus;
+    if (applicationId) where.applicationId = parseInt(applicationId, 10);
+    if (crmLoanId) where.crmLoanId = String(crmLoanId);
+    if (loanNumber) where.loanNumber = String(loanNumber);
+    if (applicationNumber) where.applicationNumber = String(applicationNumber);
+
+    const [total, records] = await Promise.all([
+        prisma.finnauxLoanDetail.count({ where }),
+        prisma.finnauxLoanDetail.findMany({
+            where,
+            orderBy: { lastSyncedAt: 'desc' },
+            skip,
+            take: parsedLimit,
+            include: {
+                application: {
+                    select: {
+                        id: true,
+                        userId: true,
+                        status: true,
+                        loanAmount: true,
+                        loanAccountNumber: true,
+                        finnauxApplicationNumber: true
+                    }
+                }
+            }
+        })
+    ]);
+
+    res.status(200).json({
+        success: true,
+        pagination: {
+            total,
+            page: parsedPage,
+            limit: parsedLimit,
+            totalPages: Math.ceil(total / parsedLimit)
+        },
+        data: records
+    });
+});
+
+/**
+ * @desc    Fetch a single persisted FinnauxLoanDetail by Finnaux loanId or applicationId.
+ * @route   GET /api/finnaux/loans/details/:id
+ * @access  Private (API Key)
+ */
+const getFinnauxLoanDetailById = asyncHandler(async (req, res) => {
+    const parsedId = parseInt(req.params.id, 10);
+    if (Number.isNaN(parsedId)) {
+        throw new BadRequestError(`Invalid loan id: ${req.params.id}`);
+    }
+
+    const detail = await prisma.finnauxLoanDetail.findFirst({
+        where: {
+            OR: [
+                { finnauxLoanId: parsedId },
+                { applicationId: parsedId }
+            ]
+        },
+        include: {
+            application: {
+                select: {
+                    id: true,
+                    userId: true,
+                    status: true,
+                    loanAmount: true,
+                    loanAccountNumber: true,
+                    finnauxApplicationNumber: true
+                }
+            }
+        }
+    });
+
+    if (!detail) {
+        throw new NotFoundError(`Finnaux loan detail not found for id: ${req.params.id}`);
+    }
+
+    res.status(200).json({
+        success: true,
+        data: detail
+    });
+});
+
 module.exports = {
     triggerFinnauxIntegration,
     getFinnauxRawPayloads,
     updateLoanStatusFromFinnaux,
-    getFinnauxUserDocuments
+    getFinnauxUserDocuments,
+    handleFinnauxLoanWebhook,
+    syncFinnauxLoans,
+    getFinnauxLoanDetails,
+    getFinnauxLoanDetailById
 };

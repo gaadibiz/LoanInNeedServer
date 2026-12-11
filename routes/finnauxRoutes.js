@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const finnauxController = require('../controllers/finnauxController');
-const { verifyApiKey } = require('../middleware/apiKeyAuth');
+const { verifyApiKey, verifyFinnauxWebhookAuth } = require('../middleware/apiKeyAuth');
 
 // Manually trigger Finnaux push
 router.post('/applications/:applicationId/trigger', verifyApiKey, finnauxController.triggerFinnauxIntegration);
@@ -13,5 +13,14 @@ router.get('/applications/get-loan-applications-documents', verifyApiKey, finnau
 
 // An endpoint for Finnaux to update the status of the loan application (using loanApplicationId from the rawRequest payload)
 router.put('/applications/update-status/:id', verifyApiKey, finnauxController.updateLoanStatusFromFinnaux);
+
+// Real-time outbound webhook from Finnaux (19-field Loan Closer / Write-Off / Settlement / Live updates)
+router.post('/webhook/loan-update', verifyFinnauxWebhookAuth, finnauxController.handleFinnauxLoanWebhook);
+router.put('/webhook/loan-update', verifyFinnauxWebhookAuth, finnauxController.handleFinnauxLoanWebhook);
+
+// Pull sync & query endpoints for Finnaux Get_CompleteDetail_ForNaveen
+router.post('/loans/sync', verifyFinnauxWebhookAuth, finnauxController.syncFinnauxLoans);
+router.get('/loans/details', verifyApiKey, finnauxController.getFinnauxLoanDetails);
+router.get('/loans/details/:id', verifyApiKey, finnauxController.getFinnauxLoanDetailById);
 
 module.exports = router;
