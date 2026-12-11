@@ -84,8 +84,20 @@ class ValidationError extends AppError {
   }
 }
 
+/**
+ * Error when a third-party/upstream service (e.g. Signzy) is down or failing.
+ * Carries a machine-readable `code` so the frontend can show a "try again later" message.
+ */
+class ServiceUnavailableError extends AppError {
+  constructor(message = 'Service temporarily unavailable. Please try again later.', code = 'UPSTREAM_SERVICE_DOWN') {
+    super(message, 503);
+    this.code = code;
+  }
+}
+
 module.exports = {
   AppError,
+  ServiceUnavailableError,
   BadRequestError,
   NotFoundError,
   UnauthorizedError,

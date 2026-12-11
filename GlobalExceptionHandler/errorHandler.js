@@ -13,7 +13,8 @@ function errorHandler(err, req, res, next) {
     }
     return res.status(err.statusCode).json({
       status: 'error',
-      message: err.message
+      message: err.message,
+      ...(err.code ? { code: err.code } : {})
     });
   }
 

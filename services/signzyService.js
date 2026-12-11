@@ -1,6 +1,6 @@
 const axios = require('axios');
 const logger = require('../utils/logger');
-const { BadRequestError } = require('../GlobalExceptionHandler/exception');
+const { BadRequestError, ServiceUnavailableError } = require('../GlobalExceptionHandler/exception');
 const { createCircuitBreaker } = require('../utils/circuitBreaker');
 const { SERVICE_URLS } = require('../utils/microserviceUrl');
 require('dotenv').config()
@@ -45,6 +45,28 @@ function formatDobToYYYYMMDD(dob) {
   }
 
   return trimmed;
+}
+
+/**
+ * True when a Signzy call failed because Signzy or its upstream source (e.g. NSDL/ITD)
+ * is down, rather than because the user's input was wrong.
+ */
+function isUpstreamFailure(error) {
+  // Opossum: circuit open / call timed out / too many concurrent calls
+  if (['EOPENBREAKER', 'ETIMEDOUT', 'ESEMLOCKED'].includes(error?.code)) return true;
+  // Network-level failure: no HTTP response at all
+  if (error?.isAxiosError && !error.response) return true;
+
+  const status = error?.response?.status;
+  if (status >= 500) return true;
+
+  const body = error?.response?.data?.error || error?.response?.data || {};
+  const message = String(body.message || '').toLowerCase();
+  // Signzy returns 409 "Error in getting data from Upstream" when the source registry is down
+  if (message.includes('upstream')) return true;
+  if (status === 409 && String(body.type || '').toLowerCase() === 'conflict') return true;
+
+  return false;
 }
 
 class SignZyService {
@@ -328,7 +350,15 @@ class SignZyService {
       if (error instanceof BadRequestError) {
         throw error;
       }
-      throw new BadRequestError(error.response?.data?.message || 'Invalid PAN number. Please check and resubmit.');
+      if (isUpstreamFailure(error)) {
+        throw new ServiceUnavailableError(
+          'PAN verification service is temporarily down. Please try again after some time.',
+          'UPSTREAM_SERVICE_DOWN'
+        );
+      }
+      throw new BadRequestError(
+        error.response?.data?.error?.message || error.response?.data?.message || 'Invalid PAN number. Please check and resubmit.'
+      );
     }
   }
 }
