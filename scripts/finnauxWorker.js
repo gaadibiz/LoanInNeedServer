@@ -8,7 +8,7 @@ let isLoanSyncRunning = false;
 /**
  * Initializes the background workers for Finnaux:
  * 1. Outbound application push worker (runs every minute).
- * 2. Inbound loan detail sync worker (polls Get_CompleteDetail_ForNaveen on schedule).
+ * 2. Inbound loan detail sync worker (polls Get_CompleteDetail_ForNaveen once nightly at 2:00 AM IST).
  */
 const startFinnauxWorker = () => {
     logger.info('[FINNAUX WORKER] Initializing Outbound Cron Job (runs every minute)...');
@@ -22,8 +22,8 @@ const startFinnauxWorker = () => {
     });
 
     if (process.env.FINNAUX_LOAN_SYNC_ENABLED !== 'false') {
-        const syncSchedule = process.env.FINNAUX_LOAN_SYNC_CRON || '*/15 * * * *';
-        logger.info(`[FINNAUX WORKER] Initializing Loan Detail Sync Cron Job (${syncSchedule})...`);
+        const syncSchedule = process.env.FINNAUX_LOAN_SYNC_CRON || '0 2 * * *';
+        logger.info(`[FINNAUX WORKER] Initializing Loan Detail Sync Cron Job (${syncSchedule}, Asia/Kolkata)...`);
 
         cron.schedule(syncSchedule, async () => {
             if (isLoanSyncRunning) {
@@ -42,6 +42,8 @@ const startFinnauxWorker = () => {
             } finally {
                 isLoanSyncRunning = false;
             }
+        }, {
+            timezone: 'Asia/Kolkata'
         });
     }
 };
