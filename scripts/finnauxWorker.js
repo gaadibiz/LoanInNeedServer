@@ -22,7 +22,7 @@ const startFinnauxWorker = () => {
     });
 
     if (process.env.FINNAUX_LOAN_SYNC_ENABLED !== 'false') {
-        const syncSchedule = process.env.FINNAUX_LOAN_SYNC_CRON || '0 2 * * *';
+        const syncSchedule = '0 2 * * *';
         logger.info(`[FINNAUX WORKER] Initializing Loan Detail Sync Cron Job (${syncSchedule}, Asia/Kolkata)...`);
 
         cron.schedule(syncSchedule, async () => {
