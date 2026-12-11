@@ -25,7 +25,9 @@ const logger = require('./utils/logger'); // Winston logger
 const errorHandler = require('./GlobalExceptionHandler/errorHandler'); // Central error handler
 //const { startLosWorker } = require('./scripts/losWorker'); // ✅ LOS Integration Worker
 const { startFinnauxWorker } = require('./scripts/finnauxWorker'); // ✅ Finnaux Integration Worker
-const { startFinnauxLoanSyncWorker } = require('./scripts/finnauxLoanSyncWorker'); // ✅ Finnaux -> Landmark ERP Sync Worker
+// NOTE: The Finnaux -> CRM loan sync cron already runs inside startFinnauxWorker() (onlyIfChanged: true).
+// Starting finnauxLoanSyncWorker as well ran a second full sync with onlyIfChanged=false that re-pushed every loan to the CRM.
+// const { startFinnauxLoanSyncWorker } = require('./scripts/finnauxLoanSyncWorker');
 const { startBumchumWorker } = require('./scripts/bumchumWorker'); // ✅ Bumchum Integration Worker
 
 // Load environment variables from .env file
@@ -225,7 +227,7 @@ if (cluster.isPrimary && process.env.NODE_ENV !== 'test') {
   // Start Background Workers ONLY on Primary to avoid duplicating Cron/LOS jobs
   //startLosWorker();
   startFinnauxWorker();
-  startFinnauxLoanSyncWorker();
+  // startFinnauxLoanSyncWorker(); // duplicate of the loan sync cron in startFinnauxWorker()
   startBumchumWorker();
 
   // --- Dynamic IPC Global Traffic Controller ---

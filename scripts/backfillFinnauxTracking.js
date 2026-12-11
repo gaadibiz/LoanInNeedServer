@@ -1,6 +1,6 @@
 require('dotenv').config();
 const prisma = require('../utils/prismaClient');
-const { normalizeFinnauxLoanRecord, mapLoanStatus } = require('../services/finnauxLoanSyncService');
+const { normalizeFinnauxLoanRecord, mapFinnauxLoanStatus: mapLoanStatus } = require('../services/finnauxLoanSyncService');
 
 const BATCH_SIZE = 200;
 const isDryRun = process.argv.includes('--dry-run');

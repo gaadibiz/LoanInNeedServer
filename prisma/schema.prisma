@@ -279,32 +279,55 @@ model Loan {
 }
 
 model LoanApplication {
-  id                       Int                    @id @default(autoincrement())
-  userId                   Int
-  employmentDetailId       Int?
-  loanType                 LoanType
-  loanAmount               Float?
-  otpVerified              Boolean                @default(false)
-  status                   LoanStatus             @default(PENDING)
-  employeeId               String?
-  employeeName             String?
-  reason                   String?
-  loanAccountNumber        String?
-  losApplicationNumber     String?
-  finnauxApplicationNumber String?
-  bumchumSyncedAt          DateTime?
-  createdAt                DateTime               @default(now())
-  updatedAt                DateTime               @updatedAt
-  attributedPartnerId      Int?
-  attributionSource        String?
-  ipAddress                String?
-  reloan                   Int?
-  blacklist                Boolean                @default(false)
-  employmentDetail         EmploymentDetail?      @relation("EmploymentLoanApplications", fields: [employmentDetailId], references: [id])
-  user                     User                   @relation(fields: [userId], references: [id])
-  losIntegrationJob        LosIntegrationJob?
-  finnauxIntegrationJob    FinnauxIntegrationJob?
-  finnauxLoanDetail        FinnauxLoanDetail?
+  id                                   Int                    @id @default(autoincrement())
+  userId                               Int
+  employmentDetailId                   Int?
+  loanType                             LoanType
+  loanAmount                           Float?
+  otpVerified                          Boolean                @default(false)
+  status                               LoanStatus             @default(PENDING)
+  employeeId                           String?
+  employeeName                         String?
+  reason                               String?
+  loanAccountNumber                    String?
+  losApplicationNumber                 String?
+  finnauxApplicationNumber             String?
+  finnauxLoanId                        Int?
+  finnauxLoanNumber                    String?
+  finnauxLoanAmount                    Float?
+  finnauxLoanStatus                    String?
+  finnauxMappedStatus                  LoanStatus?
+  finnauxProductName                   String?
+  finnauxLoanDate                      String?
+  finnauxDueDate                       String?
+  finnauxInterestAmountAsOnDate        Float?
+  finnauxOverdueInterest               Float?
+  finnauxNetPayableAmount              Float?
+  finnauxLastReceiptAmount             Float?
+  finnauxLastReceiptDate               String?
+  finnauxTotalAmountReceived           Float?
+  finnauxCurrentOutstandingAmount      Float?
+  finnauxCifNumber                     String?
+  finnauxClosureSettlementWriteOffDate String?
+  finnauxAgreementInterest             Float?
+  finnauxReason                        String?
+  finnauxEmployeeName                  String?
+  finnauxLastSyncSource                String?
+  finnauxLastSyncedAt                  DateTime?
+  bumchumSyncedAt                      DateTime?
+  createdAt                            DateTime               @default(now())
+  updatedAt                            DateTime               @updatedAt
+  attributedPartnerId                  Int?
+  attributionSource                    String?
+  ipAddress                            String?
+  reloan                               Int?
+  blacklist                            Boolean                @default(false)
+  employmentDetail                     EmploymentDetail?      @relation("EmploymentLoanApplications", fields: [employmentDetailId], references: [id])
+  user                                 User                   @relation(fields: [userId], references: [id])
+  losIntegrationJob                    LosIntegrationJob?
+  finnauxIntegrationJob                FinnauxIntegrationJob?
+  finnauxLoanDetail                    FinnauxLoanDetail?
+  finnauxSyncLogs                      FinnauxSyncLog[]
 
   @@index([userId])
   @@index([status, createdAt])
@@ -582,4 +605,25 @@ model FinnauxLoanDetail {
   @@index([loanNumber])
   @@index([crmLoanId])
   @@index([loanStatus])
+}
+
+model FinnauxSyncLog {
+  id                       Int         @id @default(autoincrement())
+  applicationId            Int?
+  userId                   Int?
+  source                   String
+  event                    String
+  finnauxLoanId            Int?
+  finnauxApplicationNumber String?
+  loanNumber               String?
+  loanAmount               Float?
+  loanStatus               String?
+  mappedStatus             LoanStatus?
+  payload                  Json
+  createdAt                DateTime    @default(now())
+
+  application LoanApplication? @relation(fields: [applicationId], references: [id])
+
+  @@index([applicationId, createdAt])
+  @@index([source, createdAt])
 }
