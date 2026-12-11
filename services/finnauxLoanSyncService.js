@@ -230,7 +230,7 @@ const buildCrmSyncPayload = (application, normalized, mappedStatus, { waitForSyn
  * @returns {Promise<object>}
  */
 const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '') => {
-    const { pushToCrm = true, onlyIfChanged = false } = options;
+    const { pushToCrm = true, onlyIfChanged = false, allowedAppStatuses = null } = options;
     const normalized = normalizeFinnauxLoanRecord(rawRecord);
 
     if (!normalized.loanId) {
@@ -239,6 +239,24 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
 
     const mappedStatus = mapFinnauxLoanStatus(normalized.loanStatus);
     const application = await resolveLoanApplication(normalized);
+
+    // When a status filter is given (nightly cron), only sync loans whose local
+    // application is in one of those statuses (e.g. LIVE / COMPLETED). Already
+    // CLOSED (or unmatched) applications are skipped entirely — no DB write, no CRM push.
+    if (Array.isArray(allowedAppStatuses) && allowedAppStatuses.length > 0) {
+        if (!application || !allowedAppStatuses.includes(application.status)) {
+            return {
+                finnauxLoanId: normalized.loanId,
+                applicationId: application ? application.id : null,
+                matched: Boolean(application),
+                skipped: true,
+                skipReason: application ? `application status ${application.status} not in sync list` : 'no matching application',
+                changed: false,
+                mappedStatus,
+                crmSynced: false
+            };
+        }
+    }
     const existingDetail = await prisma.finnauxLoanDetail.findUnique({
         where: { finnauxLoanId: normalized.loanId }
     });
@@ -369,6 +387,7 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
  * @param   {string} [params.toDate='']
  * @param   {boolean} [params.pushToCrm=true]
  * @param   {boolean} [params.onlyIfChanged=false]
+ * @param   {Array<string>|null} [params.allowedAppStatuses=null] only sync applications in these LoanStatus values
  * @returns {Promise<object>}
  */
 const syncAllFinnauxLoans = async ({
@@ -378,10 +397,12 @@ const syncAllFinnauxLoans = async ({
     crmLoanId = null,
     toDate = '',
     pushToCrm = true,
-    onlyIfChanged = false
+    onlyIfChanged = false,
+    allowedAppStatuses = null
 } = {}) => {
     const summary = {
         totalFetched: 0,
+        skippedCount: 0,
         syncedCount: 0,
         unmatchedCount: 0,
         crmSyncedCount: 0,
@@ -432,9 +453,11 @@ const syncAllFinnauxLoans = async ({
 
             summary.totalFetched += 1;
             try {
-                const res = await syncSingleFinnauxLoan(record, { pushToCrm, onlyIfChanged }, actionItemUuid);
+                const res = await syncSingleFinnauxLoan(record, { pushToCrm, onlyIfChanged, allowedAppStatuses }, actionItemUuid);
                 summary.results.push(res);
-                if (res.matched) {
+                if (res.skipped) {
+                    summary.skippedCount += 1;
+                } else if (res.matched) {
                     summary.syncedCount += 1;
                 } else {
                     summary.unmatchedCount += 1;
@@ -455,6 +478,7 @@ const syncAllFinnauxLoans = async ({
     logger.info('[FINNAUX SYNC] Cycle complete', {
         totalFetched: summary.totalFetched,
         syncedCount: summary.syncedCount,
+        skippedCount: summary.skippedCount,
         unmatchedCount: summary.unmatchedCount,
         crmSyncedCount: summary.crmSyncedCount,
         crmSkippedCount: summary.crmSkippedCount,

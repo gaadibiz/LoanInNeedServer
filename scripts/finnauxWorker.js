@@ -35,7 +35,10 @@ const startFinnauxWorker = () => {
                 await syncAllFinnauxLoans({
                     loanTypes: ['Active', 'Closed'],
                     pushToCrm: true,
-                    onlyIfChanged: true
+                    onlyIfChanged: true,
+                    // Only sync applications that are still open on our side — never re-sync CLOSED ones.
+                    allowedAppStatuses: (process.env.FINNAUX_LOAN_SYNC_STATUSES || 'LIVE,COMPLETED,OVERDUE,PARTIALLY_PAID')
+                        .split(',').map((st) => st.trim()).filter(Boolean)
                 });
             } catch (error) {
                 logger.error(`[FINNAUX WORKER] Fatal error in loan detail sync cycle: ${error.message}`);
