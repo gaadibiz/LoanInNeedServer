@@ -3,18 +3,9 @@ const prisma = require('../utils/prismaClient');
 const logger = require('../utils/logger');
 const { NotFoundError, BadRequestError } = require('../GlobalExceptionHandler/exception');
 const { buildFinnauxJobPayload, getBase64Documents } = require('../services/finnauxIntegrationService');
-<<<<<<< HEAD
-const { fetchFinnauxLoanDetails } = require('../services/finnauxApiClient');
-const {
-    mapLoanStatus,
-    normalizeFinnauxLoanRecord,
-    persistFinnauxTrackingUpdate,
-    syncFinnauxLoansFromApi,
-=======
 const {
     VALID_FINNAUX_LOAN_STATUSES,
     syncSingleFinnauxLoan,
->>>>>>> 1aa009422d0833fcd1a59614a870ee453265fbaf
     syncAllFinnauxLoans
 } = require('../services/finnauxLoanSyncService');
 const { default: axios } = require('axios');
