@@ -425,6 +425,7 @@ const requestDigiLocker = asyncHandler(async (req, res) => {
   }
 
   const {
+    aadhaarNumber,
     successRedirectUrl,
     failureRedirectUrl,
     redirectUrl,
@@ -433,7 +434,7 @@ const requestDigiLocker = asyncHandler(async (req, res) => {
     failureRedirectTime
   } = req.body;
 
-  const digilockerDetails = await aadhaarService.requestDigilockerUrl(userId, {
+  const digilockerDetails = await aadhaarService.requestDigilockerUrl(userId, aadhaarNumber, {
     successRedirectUrl,
     failureRedirectUrl,
     redirectUrl,

@@ -97,8 +97,8 @@ const AadhaarModel = {
       : (isRealAadhaar(eAadhaar.uid) ? String(eAadhaar.uid).replace(/\s/g, '') : (eAadhaar.uid || `TEMP_${userId}`));
 
     const data = {
+      // AadhaarVerification has no maskedAadharNumber column: writing it makes the whole save fail.
       aadhaarNumber: finalAadhaarNumber,
-      maskedAadharNumber: eAadhaar.maskedAadharNumber,
       verified: true,
       verifiedAt: new Date(),
       name: eAadhaar.name || null,

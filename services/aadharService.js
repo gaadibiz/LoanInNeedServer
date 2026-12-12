@@ -148,7 +148,20 @@ class AadhaarService {
    * @param {string} [aadhaarNumber] - Optional in Digilocker 2.0 flow
    * @param {Object} [options]
    */
-  async requestDigilockerUrl(userId, options = {}) {
+  async requestDigilockerUrl(userId, aadhaarNumber, options = {}) {
+    // As in the earlier flow: when the user typed an Aadhaar number, validate it and keep it,
+    // because Digilocker only returns a masked uid.
+    let cleanedNumber = null;
+    if (aadhaarNumber) {
+      cleanedNumber = aadhaarNumber.toString().replace(/\s/g, '');
+      if (!this.validateAadhaarFormat(cleanedNumber)) {
+        throw new BadRequestError("Invalid Aadhaar number format. Must be 12 digits starting with 2-9");
+      }
+      const existingAadhaar = await AadhaarModel.findByAadhaarNumber(cleanedNumber);
+      if (existingAadhaar && existingAadhaar.userId !== userId) {
+        throw new BadRequestError("This Aadhaar number is already registered with another account.");
+      }
+    }
 
     let digilockerDetails = await signzyService.createDigilockerUrl(userId, options);
     await UserModel.updateUser(userId, {
@@ -156,11 +169,12 @@ class AadhaarService {
       digilockerStatus: 'URL_CREATED',
     });
 
-
     let aadhaarDetails = await AadhaarModel.findByUserId(userId);
     try {
       if (aadhaarDetails) {
-        await AadhaarModel.updateAadhaarRecord(userId, { aadhaarNumber: aadhaarDetails.aadhaarNumber, verified: false, verifiedAt: null });
+        await AadhaarModel.updateAadhaarRecord(userId, { aadhaarNumber: cleanedNumber || aadhaarDetails.aadhaarNumber, verified: false, verifiedAt: null });
+      } else if (cleanedNumber) {
+        await AadhaarModel.createAadhaarRecord(userId, cleanedNumber);
       }
     } catch (err) {
       if (err.code === 'P2002') {
@@ -202,11 +216,12 @@ class AadhaarService {
       throw err;
     }
 
+    const maskedAadharNumber = eAadhaar.uid ? String(eAadhaar.uid) : null;
     try {
       await prisma.$transaction(async (tx) => {
         const existingAadhaar = await AadhaarModel.findByUserId(user.id, tx);
         const resolvedNumber = existingAadhaar?.aadhaarNumber || (aadhaarNumber && /^[2-9]\d{11}$/.test(String(aadhaarNumber).replace(/\s/g, '')) ? String(aadhaarNumber).replace(/\s/g, '') : `TEMP_${user.id}`);
-        const maskedAadharNumber = eAadhaar.uid ? String(eAadhaar.uid) : null;
+        // maskedAadharNumber is declared outside the transaction: it is returned below.
 
         await AadhaarModel.saveEAadhaarDetails(user.id, { ...eAadhaar, uid: resolvedNumber, maskedAadharNumber }, tx);
         logger.info(`[DIGILOCKER] Digilocker e-Aadhaar details saved for user ${user.id} (aadhaarNumber: ${resolvedNumber}, maskedAadharNumber: ${maskedAadharNumber})`);

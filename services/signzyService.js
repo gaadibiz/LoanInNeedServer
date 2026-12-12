@@ -118,7 +118,9 @@ class SignZyService {
   async createDigilockerUrl(userId, options = {}) {
     const consentValidTill = Math.floor(Date.now() / 1000) + 600;
 
-    const callbackUrl = `https://screensavers-associations-commerce-optics.trycloudflare.com/api/auth/aadhaar/save-verified-adhaar-details`
+    // Signzy posts the consent result here: it must be the live backend, never a dev tunnel.
+    const callbackUrl = process.env.DIGILOCKER_CALLBACK_URL
+      || 'https://be-prod.bumchumfinserve.com/api/auth/aadhaar/save-verified-adhaar-details';
     const successRedirectUrl = "https://loaninneed.in/digilocker/callback/success";
     const failureRedirectUrl = "https://loaninneed.in/digilocker/callback/failure";
 
@@ -185,6 +187,7 @@ class SignZyService {
         requestId,
         extraDigitalCertificateParams: true,
         getBase64Files: true,
+        getEAadhaarPdf: true,
         getEAadhaarJpeg: true,
       });
 
