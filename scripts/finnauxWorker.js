@@ -37,7 +37,8 @@ const startFinnauxWorker = () => {
                     pushToCrm: true,
                     onlyIfChanged: true,
                     // Only sync applications that are still open on our side — never re-sync CLOSED ones.
-                    allowedAppStatuses: (process.env.FINNAUX_LOAN_SYNC_STATUSES || 'LIVE,COMPLETED,OVERDUE,PARTIALLY_PAID')
+                    // DISBUSTED / APPROVED: disbursed applications still on the older status names.
+                    allowedAppStatuses: (process.env.FINNAUX_LOAN_SYNC_STATUSES)
                         .split(',').map((st) => st.trim()).filter(Boolean)
                 });
             } catch (error) {

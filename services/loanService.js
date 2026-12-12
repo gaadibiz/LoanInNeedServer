@@ -588,13 +588,15 @@ async function updateLoanApplicationToBumchum(data) {
         : `${process.env.BUMCHUM_SAVE_LEAD_BASE_URL.replace(/\/+$/, '')}/update-external-lead`;
 
     try {
-        await axios.post(updateLeadUrl,
+        const response = await axios.post(updateLeadUrl,
             data, {
             headers: {
                 'auth-Key': process.env.BUMCHUM_AUTH_KEY,
                 'Content-Type': 'application/json'
             }
         });
+        // With waitForSync the CRM reports per-lead results in data.sync_results.
+        return response?.data;
     } catch (error) {
         console.error('Error sending loan application to Bumchum:', error);
         throw error;

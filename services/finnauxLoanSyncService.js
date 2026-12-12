@@ -242,11 +242,18 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
     const mappedStatus = mapFinnauxLoanStatus(normalized.loanStatus);
     const application = await resolveLoanApplication(normalized);
 
+    const existingDetail = await prisma.finnauxLoanDetail.findUnique({
+        where: { finnauxLoanId: normalized.loanId }
+    });
+
     // When a status filter is given (nightly cron), only sync loans whose local
     // application is in one of those statuses (e.g. LIVE / COMPLETED). Already
-    // CLOSED (or unmatched) applications are skipped entirely — no DB write, no CRM push.
+    // CLOSED (or unmatched) applications are skipped — no DB write, no CRM push —
+    // unless the CRM never confirmed this loan's last update (crmSyncedAt is null):
+    // that one is retried, so a failed push does not leave the CRM lead stuck.
     if (Array.isArray(allowedAppStatuses) && allowedAppStatuses.length > 0) {
-        if (!application || !allowedAppStatuses.includes(application.status)) {
+        const pendingCrmRetry = Boolean(existingDetail) && !existingDetail.crmSyncedAt;
+        if (!application || (!allowedAppStatuses.includes(application.status) && !pendingCrmRetry)) {
             return {
                 finnauxLoanId: normalized.loanId,
                 applicationId: application ? application.id : null,
@@ -259,9 +266,6 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
             };
         }
     }
-    const existingDetail = await prisma.finnauxLoanDetail.findUnique({
-        where: { finnauxLoanId: normalized.loanId }
-    });
 
     const changed = hasLoanDetailChanged(existingDetail, normalized);
     const now = new Date();
@@ -350,15 +354,24 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
             crmSkipped = true;
         } else {
             try {
+                // Always wait: the CRM then updates the lead before answering, so it can say
+                // whether it really did (and the nightly cron pushes one loan at a time).
                 const crmPayload = buildCrmSyncPayload(updatedApp, normalized, mappedStatus, {
-                    waitForSync: !onlyIfChanged
+                    waitForSync: true
                 });
                 // Only name the CRM lead when we really have its uuid: an empty/"null" value would
                 // overwrite the lead's uuid in the CRM and show up as a duplicate lead.
                 if (UUID_RE.test(String(actionItemUuid || ''))) {
                     crmPayload.action_item_uuid = actionItemUuid;
                 }
-                await updateLoanApplicationToBumchum(crmPayload);
+                const crmResponse = await updateLoanApplicationToBumchum(crmPayload);
+                // A CRM that reports sync_results tells us whether the lead was really written.
+                // No sync_results (older CRM build) keeps the old behaviour: treat as synced.
+                const syncResults = crmResponse?.data?.sync_results;
+                if (Array.isArray(syncResults) && !syncResults.some((r) => r?.updated)) {
+                    const reason = syncResults.map((r) => r?.error).filter(Boolean).join('; ') || 'no matching CRM lead or update skipped';
+                    throw new Error(`CRM did not update the lead (${reason})`);
+                }
                 await prisma.finnauxLoanDetail.update({
                     where: { id: savedDetail.id },
                     data: { crmSyncedAt: new Date() }
