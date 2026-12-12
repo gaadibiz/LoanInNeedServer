@@ -424,13 +424,28 @@ const syncAllFinnauxLoans = async ({
         ? String(crmLoanId).trim()
         : null;
 
+    // A loan booked in Finnaux outside our integration (e.g. backfilled) can carry a blank or
+    // different crmLoanId: also identify it by the application's Finnaux application / loan number.
+    let targetAppNumber = null;
+    let targetLoanNumber = null;
+
     if (targetCrmLoanId && targetLoanId === 0) {
         const parsedAppId = parseInt(targetCrmLoanId, 10);
+        if (!Number.isNaN(parsedAppId)) {
+            const app = await prisma.loanApplication.findUnique({
+                where: { id: parsedAppId },
+                select: { finnauxApplicationNumber: true, loanAccountNumber: true }
+            });
+            targetAppNumber = toOptionalString(app?.finnauxApplicationNumber);
+            targetLoanNumber = toOptionalString(app?.loanAccountNumber);
+        }
         const existingDetail = await prisma.finnauxLoanDetail.findFirst({
             where: {
                 OR: [
                     ...(Number.isNaN(parsedAppId) ? [] : [{ applicationId: parsedAppId }]),
-                    { crmLoanId: targetCrmLoanId }
+                    { crmLoanId: targetCrmLoanId },
+                    ...(targetAppNumber ? [{ applicationNumber: targetAppNumber }] : []),
+                    ...(targetLoanNumber ? [{ loanNumber: targetLoanNumber }] : [])
                 ]
             },
             select: { finnauxLoanId: true }
@@ -452,8 +467,13 @@ const syncAllFinnauxLoans = async ({
             }
 
             if (targetCrmLoanId && targetLoanId === 0) {
-                const recCrmId = record.crmLoanId ?? record.CrmLoanId;
-                if (recCrmId === undefined || recCrmId === null || String(recCrmId).trim() !== targetCrmLoanId) {
+                const recCrmId = toOptionalString(record.crmLoanId ?? record.CrmLoanId);
+                const recAppNumber = toOptionalString(record.ApplicationNumber ?? record.applicationNumber);
+                const recLoanNumber = toOptionalString(record.loanNumber ?? record.LoanNumber);
+                const isTarget = recCrmId === targetCrmLoanId
+                    || (targetAppNumber && recAppNumber === targetAppNumber)
+                    || (targetLoanNumber && recLoanNumber === targetLoanNumber);
+                if (!isTarget) {
                     continue;
                 }
             }
