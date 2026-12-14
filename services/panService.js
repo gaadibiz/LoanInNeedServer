@@ -1,6 +1,7 @@
 const axios = require('axios');
 const prisma = require('../utils/prismaClient');
 const PanModel = require('../models/panModel');
+const AadhaarModel = require('../models/aadhaarModel');
 const UserModel = require('../models/userModel');
 const signzyService = require('./signzyService');
 const documentService = require('./documentService');
@@ -104,7 +105,7 @@ class PanService {
    * @param {string|null} [requestIdOverride]
    * @returns {Promise<object>}
    */
-  async saveVerifiedDigilockerPan(userId, requestIdOverride = null) {
+  async saveVerifiedDigilockerPan(userId, requestIdOverride = null, maskedAadhaarOverride = null) {
     const parsedUserId = Number(userId);
     if (!parsedUserId) {
       throw new BadRequestError('Valid userId is required for DigiLocker PAN sync');
@@ -213,10 +214,23 @@ class PanService {
     }
 
     const existingUserPan = await PanModel.findByUserId(parsedUserId);
+    let resolvedMaskedAadhaar = maskedAadhaarOverride || existingUserPan?.masked_aadhaar || null;
+    if (!resolvedMaskedAadhaar) {
+      try {
+        const aadhaarRecord = await AadhaarModel.findByUserId(parsedUserId);
+        resolvedMaskedAadhaar = aadhaarRecord?.maskedAadharNumber || null;
+      } catch (err) {
+        logger.warn(`[DIGILOCKER PAN] Could not fetch Aadhaar record for masked_aadhaar: ${err.message}`);
+      }
+    }
+
     const panPayload = {
       panNumber: cleanPan,
       verified: true,
       verifiedAt: new Date(),
+      ...(resolvedMaskedAadhaar
+        ? { aadhaar_linked: true, masked_aadhaar: resolvedMaskedAadhaar }
+        : {}),
     };
 
     if (existingUserPan) {

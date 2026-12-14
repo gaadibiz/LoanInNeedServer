@@ -10,6 +10,9 @@ jest.mock('../../../models/panModel', () => ({
     createPanRecord: jest.fn(),
     updatePanRecord: jest.fn()
 }));
+jest.mock('../../../models/aadhaarModel', () => ({
+    findByUserId: jest.fn()
+}));
 jest.mock('../../../models/userModel', () => ({
     findUserById: jest.fn()
 }));
@@ -82,7 +85,7 @@ describe('DigiLocker PAN Fetch, OCR & Verification Tests', () => {
         PanModel.findByUserId.mockResolvedValue(null);
         PanModel.createPanRecord.mockResolvedValue({ id: 10, panNumber: 'NOGPS6763M', verified: true });
 
-        const result = await panService.saveVerifiedDigilockerPan(42);
+        const result = await panService.saveVerifiedDigilockerPan(42, null, '********9012');
 
         expect(signzyService.getDigilockerDetails).toHaveBeenCalledWith('6523d076a92cfa002cbb559c');
         expect(signzyService.getDigilockerFiles).toHaveBeenCalledWith('6523d076a92cfa002cbb559c', ['in.gov.pan-PANCR-NOGPS6763M']);
@@ -94,7 +97,12 @@ describe('DigiLocker PAN Fetch, OCR & Verification Tests', () => {
         );
         expect(PanModel.createPanRecord).toHaveBeenCalledWith(
             42,
-            expect.objectContaining({ panNumber: 'NOGPS6763M', verified: true })
+            expect.objectContaining({
+                panNumber: 'NOGPS6763M',
+                verified: true,
+                aadhaar_linked: true,
+                masked_aadhaar: '********9012'
+            })
         );
         expect(result).toEqual(
             expect.objectContaining({

@@ -491,7 +491,8 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
       try {
         await panService.saveVerifiedDigilockerPan(
           Number(userId),
-          req.body.requestId || req.query.requestId || null
+          req.body.requestId || req.query.requestId || null,
+          result?.maskedAadharNumber || null
         );
       } catch (panError) {
         logger.error(`[DIGILOCKER PAN] Failed to save DigiLocker PAN for User ${userId}: ${panError.message}`);
