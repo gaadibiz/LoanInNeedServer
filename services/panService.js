@@ -1,5 +1,11 @@
+const axios = require('axios');
 const prisma = require('../utils/prismaClient');
 const PanModel = require('../models/panModel');
+const UserModel = require('../models/userModel');
+const signzyService = require('./signzyService');
+const documentService = require('./documentService');
+const ocrService = require('./ocrService');
+const logger = require('../utils/logger');
 const { BadRequestError, NotFoundError } = require('../GlobalExceptionHandler/exception');
 
 class PanService {
@@ -87,6 +93,148 @@ class PanService {
     const data = await PanModel.findByUserId(userId);
     if (!data) throw new NotFoundError("PAN record not found");
     return data;
+  }
+
+  /**
+   * Fetches PAN document from DigiLocker (getDetails -> getFiles),
+   * uploads it as UserDocument with docType 'DIGILOCKER_PAN',
+   * extracts PAN data via OpenAI OCR flow, and marks PanVerification as verified.
+   *
+   * @param {number} userId
+   * @param {string|null} [requestIdOverride]
+   * @returns {Promise<object>}
+   */
+  async saveVerifiedDigilockerPan(userId, requestIdOverride = null) {
+    const parsedUserId = Number(userId);
+    if (!parsedUserId) {
+      throw new BadRequestError('Valid userId is required for DigiLocker PAN sync');
+    }
+
+    const user = await UserModel.findUserById(parsedUserId);
+    const requestId = requestIdOverride || user?.digilockerRequestId;
+    if (!requestId) {
+      logger.warn(`[DIGILOCKER PAN] Missing requestId for user ${parsedUserId}`);
+      return { saved: false, reason: 'MISSING_REQUEST_ID' };
+    }
+
+    // 1. Digilocker 2.0 Get Details
+    const details = await signzyService.getDigilockerDetails(requestId);
+    const files = Array.isArray(details?.files) ? details.files : [];
+    const panFile = files.find((f) => {
+      const doctype = String(f?.doctype || '').toUpperCase();
+      const issuerid = String(f?.issuerid || '').toLowerCase();
+      const fileId = String(f?.id || '').toUpperCase();
+      return doctype === 'PANCR' || issuerid === 'in.gov.pan' || fileId.includes('-PANCR-');
+    });
+
+    if (!panFile || !panFile.id) {
+      logger.warn(`[DIGILOCKER PAN] PANCR document not linked in DigiLocker for user ${parsedUserId}, requestId=${requestId}`);
+      return { saved: false, reason: 'PAN_NOT_LINKED' };
+    }
+
+    // 2. Digilocker 2.0 Get Files
+    const filesResult = await signzyService.getDigilockerFiles(requestId, [panFile.id]);
+    const fetchedFiles = Array.isArray(filesResult?.files) ? filesResult.files : [];
+    const panEntry = fetchedFiles.find((f) => f?.id === panFile.id) || fetchedFiles[0];
+
+    const pdfUrl = panEntry?.file?.pdf || null;
+    const xmlUrl = panEntry?.file?.xml || null;
+
+    let pdfBuffer = null;
+    if (pdfUrl) {
+      try {
+        const pdfResp = await axios.get(pdfUrl, { responseType: 'arraybuffer', timeout: 30000 });
+        pdfBuffer = Buffer.from(pdfResp.data);
+      } catch (err) {
+        logger.warn(`[DIGILOCKER PAN] Failed to download PAN PDF for user ${parsedUserId}: ${err.message}`);
+      }
+    }
+
+    let xmlText = null;
+    if (xmlUrl) {
+      try {
+        const xmlResp = await axios.get(xmlUrl, { responseType: 'text', timeout: 30000 });
+        xmlText = typeof xmlResp.data === 'string' ? xmlResp.data : JSON.stringify(xmlResp.data);
+      } catch (err) {
+        logger.warn(`[DIGILOCKER PAN] Failed to download PAN XML for user ${parsedUserId}: ${err.message}`);
+      }
+    }
+
+    // 3. Save document as DIGILOCKER_PAN in UserDocument
+    if (pdfBuffer) {
+      try {
+        const existingDoc = await prisma.userDocument.findFirst({
+          where: {
+            userId: parsedUserId,
+            docType: 'DIGILOCKER_PAN',
+            fileName: 'DIGILOCKER_PAN.pdf',
+          },
+        });
+        if (!existingDoc) {
+          await documentService.uploadDocument(
+            parsedUserId,
+            {
+              buffer: pdfBuffer,
+              originalname: 'DIGILOCKER_PAN.pdf',
+              mimetype: 'application/pdf',
+              size: pdfBuffer.length,
+            },
+            'DIGILOCKER_PAN',
+            prisma,
+          );
+          logger.info(`[DIGILOCKER PAN] Uploaded DIGILOCKER_PAN document for user ${parsedUserId}`);
+        }
+      } catch (docErr) {
+        logger.error(`[DIGILOCKER PAN] Error saving DIGILOCKER_PAN document for user ${parsedUserId}: ${docErr.message}`);
+      }
+    }
+
+    // 4. Extract PAN data via OpenAI OCR flow (with fileId suffix fallback)
+    const extracted = await ocrService.extractPan({
+      buffer: pdfBuffer,
+      mimetype: 'application/pdf',
+      publicUrl: pdfUrl,
+      xmlText,
+    });
+
+    const idSuffixPan = ocrService.sanitizePan(String(panFile.id).split('-').pop());
+    const cleanPan = extracted?.pan_number || idSuffixPan;
+
+    if (!cleanPan) {
+      logger.warn(`[DIGILOCKER PAN] Could not extract valid PAN number for user ${parsedUserId}`);
+      return { saved: false, reason: 'PAN_EXTRACTION_FAILED', documentSaved: Boolean(pdfBuffer) };
+    }
+
+    // 5. Save & mark PanVerification as verified
+    const existingByPan = await PanModel.findByPanNumber(cleanPan);
+    if (existingByPan && existingByPan.userId !== parsedUserId) {
+      logger.warn(`[DIGILOCKER PAN] PAN ${cleanPan} already registered to user ${existingByPan.userId}, skipping for user ${parsedUserId}`);
+      return { saved: false, reason: 'PAN_ALREADY_REGISTERED', documentSaved: Boolean(pdfBuffer) };
+    }
+
+    const existingUserPan = await PanModel.findByUserId(parsedUserId);
+    const panPayload = {
+      panNumber: cleanPan,
+      verified: true,
+      verifiedAt: new Date(),
+    };
+
+    if (existingUserPan) {
+      await PanModel.updatePanRecord(parsedUserId, panPayload);
+    } else {
+      await PanModel.createPanRecord(parsedUserId, panPayload);
+    }
+
+    logger.info(`[DIGILOCKER PAN] ✅ Saved & verified PAN ${cleanPan} for user ${parsedUserId}`);
+
+    return {
+      saved: true,
+      userId: parsedUserId,
+      panNumber: cleanPan,
+      verified: true,
+      documentSaved: Boolean(pdfBuffer),
+      extracted,
+    };
   }
 }
 

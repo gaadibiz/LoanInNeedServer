@@ -33,6 +33,13 @@ const AADHAAR_INSTRUCTION = `Extract the following details from this Indian Aadh
 - address: Full address if visible (optional)
 Return a valid raw JSON object only with these exact keys. If a field is not visible, return null.`;
 
+const PAN_INSTRUCTION = `Extract the following details from this Indian PAN Card / PAN Verification Record document:
+- pan_number: Exactly 10 alphanumeric characters in format AAAAA9999A (5 uppercase letters, 4 digits, 1 uppercase letter, e.g. "ABCDE1234F").
+- name: Full name of the person (optional)
+- dob: Date of birth (optional)
+- father_name: Father's name if visible (optional)
+Return a valid raw JSON object only with these exact keys. If a field is not visible, return null.`;
+
 class OcrService {
   /**
    * Normalize and validate 12-digit Aadhaar number
@@ -284,6 +291,114 @@ class OcrService {
       if (fromUrl) {
         extracted.aadhaar_number = fromUrl;
         return extracted;
+      }
+    }
+
+    return extracted;
+  }
+
+  /**
+   * Normalize and validate 10-character Indian PAN number (AAAAA9999A).
+   */
+  sanitizePan(val) {
+    if (!val) return null;
+    const cleaned = String(val).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(cleaned) ? cleaned : null;
+  }
+
+  /**
+   * Regex fallback extractor for PAN number from raw text.
+   */
+  extractPanFromText(text) {
+    if (!text || typeof text !== 'string') return null;
+    const match = text.toUpperCase().match(/\b([A-Z]{5}[0-9]{4}[A-Z]{1})\b/);
+    return match ? this.sanitizePan(match[1]) : null;
+  }
+
+  /**
+   * PAN OCR extraction pipeline using OpenAI model:
+   * 1. XML/text extraction via OpenAI text model (when XML is available from DigiLocker).
+   * 2. Image buffer via OpenAI Vision model (when buffer is an image).
+   * 3. PDF publicUrl via Azure OCR -> OpenAI text model.
+   * 4. Regex fallback on raw text.
+   */
+  async extractPan({ buffer, mimetype = '', publicUrl, xmlText } = {}) {
+    const extracted = {
+      pan_number: null,
+      name: null,
+      dob: null,
+      father_name: null,
+    };
+
+    const mergeResult = (resObj) => {
+      if (!resObj || typeof resObj !== 'object') return false;
+      const sanitized = this.sanitizePan(resObj.pan_number || resObj.panNumber || resObj.pan);
+      if (sanitized) extracted.pan_number = sanitized;
+      if (resObj.name && !extracted.name) extracted.name = String(resObj.name).trim();
+      if (resObj.dob && !extracted.dob) extracted.dob = String(resObj.dob).trim();
+      if ((resObj.father_name || resObj.fatherName) && !extracted.father_name) {
+        extracted.father_name = String(resObj.father_name || resObj.fatherName).trim();
+      }
+      return Boolean(extracted.pan_number);
+    };
+
+    // 1. OpenAI text model on DigiLocker XML
+    if (xmlText && typeof xmlText === 'string') {
+      try {
+        const aiTextResult = await this.extractDocumentWithText(xmlText, PAN_INSTRUCTION);
+        if (mergeResult(aiTextResult)) {
+          logger.info(`✅ [OPENAI_OCR] PAN ${extracted.pan_number} extracted from DigiLocker XML`);
+          return extracted;
+        }
+      } catch (err) {
+        logger.warn(`[OCR] OpenAI XML PAN extraction failed: ${err.message}`);
+      }
+      const fromRegex = this.extractPanFromText(xmlText);
+      if (fromRegex) {
+        extracted.pan_number = fromRegex;
+        return extracted;
+      }
+    }
+
+    // 2. OpenAI Vision model on image buffer
+    const rawBase64 = buffer ? buffer.toString('base64') : null;
+    if (rawBase64 && !String(mimetype).includes('pdf')) {
+      try {
+        const mime = mimetype || 'image/jpeg';
+        const imageSource = `data:${mime};base64,${rawBase64}`;
+        const visionResult = await this.extractDocumentWithVision([imageSource], PAN_INSTRUCTION);
+        if (mergeResult(visionResult)) {
+          logger.info(`✅ [OPENAI_OCR] PAN ${extracted.pan_number} extracted via Vision`);
+          return extracted;
+        }
+      } catch (err) {
+        logger.warn(`[OCR] Vision PAN extraction failed: ${err.message}`);
+      }
+    }
+
+    // 3. PDF publicUrl via Azure OCR -> OpenAI text model
+    if (publicUrl) {
+      try {
+        const azureResult = await this.extractPdfText(publicUrl);
+        if (azureResult) {
+          const rawText = typeof azureResult === 'string'
+            ? azureResult
+            : (azureResult.data?.content || azureResult.text || (Array.isArray(azureResult.pages) ? azureResult.pages.map(p => p.text || '').join('\n') : JSON.stringify(azureResult)));
+
+          const aiTextResult = await this.extractDocumentWithText(rawText, PAN_INSTRUCTION);
+          if (mergeResult(aiTextResult)) {
+            logger.info(`✅ [OPENAI_OCR] PAN ${extracted.pan_number} extracted from PDF`);
+            return extracted;
+          }
+
+          const fromRegex = this.extractPanFromText(rawText);
+          if (fromRegex) {
+            extracted.pan_number = fromRegex;
+            return extracted;
+          }
+        }
+      } catch (err) {
+        logger.warn(`[OCR] PDF PAN extraction failed: ${err.message}`);
       }
     }
 

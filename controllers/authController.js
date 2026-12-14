@@ -4,6 +4,7 @@ const { evaluateEligibility, buildSignupRedirectUrl } = require('../services/loa
 const asyncHandler = require('express-async-handler'); // cleaner try/catch
 const surepassService = require('../services/surepassService');
 const aadhaarService = require('../services/aadharService');
+const panService = require('../services/panService');
 const AadhaarModel = require('../models/aadhaarModel');
 const PanModel = require('../models/panModel');
 const { BadRequestError } = require('../GlobalExceptionHandler/exception');
@@ -486,6 +487,17 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
   });
 
   (async () => {
+    if (req.body.status === 'success') {
+      try {
+        await panService.saveVerifiedDigilockerPan(
+          Number(userId),
+          req.body.requestId || req.query.requestId || null
+        );
+      } catch (panError) {
+        logger.error(`[DIGILOCKER PAN] Failed to save DigiLocker PAN for User ${userId}: ${panError.message}`);
+      }
+    }
+
     try {
       await checkAndPushBumchumIfReady(Number(userId));
     } catch (error) {

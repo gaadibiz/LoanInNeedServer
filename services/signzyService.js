@@ -94,6 +94,16 @@ class SignZyService {
       'SignZy Digilocker Get e-Aadhaar'
     );
 
+    this.digilockerGetDetailsBreaker = createCircuitBreaker(
+      (data) => this.client.post(SERVICE_URLS.getDigilockerDetails, data),
+      'SignZy Digilocker Get Details'
+    );
+
+    this.digilockerGetFilesBreaker = createCircuitBreaker(
+      (data) => this.client.post(SERVICE_URLS.getDigilockerFiles, data),
+      'SignZy Digilocker Get Files'
+    );
+
     this.phonePrefillBreaker = createCircuitBreaker(
       (data) => this.client.post(SERVICE_URLS.phonePrefill, data),
       'SignZy Phone Prefill'
@@ -219,6 +229,63 @@ class SignZyService {
         logger.error(`SignZy Get e-Aadhaar execution error: ${error.message}`);
       }
       throw new BadRequestError('Unable to fetch e-Aadhaar details at this time');
+    }
+  }
+
+  /**
+   * Fetch all linked documents/files in a user's DigiLocker account.
+   * Endpoint: POST /api/v3/digilocker-v2/getDetails
+   * @param {string} requestId
+   * @returns {Promise<{ userDetails?: object, files?: Array<object> }>}
+   */
+  async getDigilockerDetails(requestId) {
+    if (!requestId) {
+      throw new BadRequestError('requestId is required for DigiLocker getDetails');
+    }
+
+    try {
+      const response = await this.digilockerGetDetailsBreaker.fire({ requestId });
+      const result = response?.data?.result || response?.data;
+      if (!result) {
+        throw new BadRequestError('Signzy did not return DigiLocker details');
+      }
+      return result;
+    } catch (error) {
+      if (error.response?.data) {
+        logger.error(`SignZy Digilocker Get Details API Error: ${JSON.stringify(error.response.data)}`);
+      } else {
+        logger.error(`SignZy Digilocker Get Details execution error: ${error.message}`);
+      }
+      throw new BadRequestError('Unable to fetch DigiLocker details at this time');
+    }
+  }
+
+  /**
+   * Fetch PDF/XML download URLs for specific DigiLocker fileIds.
+   * Endpoint: POST /api/v3/digilocker-v2/getFiles
+   * @param {string} requestId
+   * @param {Array<string>} fileIds
+   * @returns {Promise<{ files?: Array<object> }>}
+   */
+  async getDigilockerFiles(requestId, fileIds = []) {
+    if (!requestId || !Array.isArray(fileIds) || fileIds.length === 0) {
+      throw new BadRequestError('requestId and non-empty fileIds are required for DigiLocker getFiles');
+    }
+
+    try {
+      const response = await this.digilockerGetFilesBreaker.fire({ requestId, fileIds });
+      const result = response?.data?.result || response?.data;
+      if (!result) {
+        throw new BadRequestError('Signzy did not return DigiLocker files');
+      }
+      return result;
+    } catch (error) {
+      if (error.response?.data) {
+        logger.error(`SignZy Digilocker Get Files API Error: ${JSON.stringify(error.response.data)}`);
+      } else {
+        logger.error(`SignZy Digilocker Get Files execution error: ${error.message}`);
+      }
+      throw new BadRequestError('Unable to fetch DigiLocker files at this time');
     }
   }
 
