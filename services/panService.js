@@ -190,19 +190,11 @@ class PanService {
       }
     }
 
-    // 4. Extract PAN data via OpenAI OCR flow (with fileId suffix fallback)
-    const extracted = await ocrService.extractPan({
-      buffer: pdfBuffer,
-      mimetype: 'application/pdf',
-      publicUrl: pdfUrl,
-      xmlText,
-    });
-
-    const idSuffixPan = ocrService.sanitizePan(String(panFile.id).split('-').pop());
-    const cleanPan = extracted?.pan_number || idSuffixPan;
+    // 4. Extract PAN number directly from DigiLocker panFile.id (in.gov.pan-PANCR-XXXXXXXXXX)
+    const cleanPan = ocrService.sanitizePan(String(panFile.id).split('-').pop());
 
     if (!cleanPan) {
-      logger.warn(`[DIGILOCKER PAN] Could not extract valid PAN number for user ${parsedUserId}`);
+      logger.warn(`[DIGILOCKER PAN] Could not extract valid PAN number from panFile.id=${panFile.id} for user ${parsedUserId}`);
       return { saved: false, reason: 'PAN_EXTRACTION_FAILED', documentSaved: Boolean(pdfBuffer) };
     }
 
@@ -247,7 +239,6 @@ class PanService {
       panNumber: cleanPan,
       verified: true,
       documentSaved: Boolean(pdfBuffer),
-      extracted,
     };
   }
 }
