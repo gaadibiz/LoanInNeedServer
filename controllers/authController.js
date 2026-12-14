@@ -468,6 +468,18 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
   const aadhaarDetails = await AadhaarModel.findByUserId(Number(userId));
   const aadhaarNumber = aadhaarDetails?.aadhaarNumber || req.body.aadhaarNumber || null;
 
+  let panResult = null;
+  if (req.body.status === 'success') {
+    try {
+      panResult = await panService.saveVerifiedDigilockerPan(
+        Number(userId),
+        req.body.requestId || req.query.requestId || null
+      );
+    } catch (panError) {
+      logger.error(`[DIGILOCKER PAN] Failed to save DigiLocker PAN for User ${userId}: ${panError.message}`);
+    }
+  }
+
   const result = await aadhaarService.handleDigilockerCallback(
     Number(userId),
     req.body.status,
@@ -487,15 +499,15 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
   });
 
   (async () => {
-    if (req.body.status === 'success') {
+    if (panResult?.saved && result?.maskedAadharNumber) {
       try {
-        await panService.saveVerifiedDigilockerPan(
-          Number(userId),
-          req.body.requestId || req.query.requestId || null,
-          result?.maskedAadharNumber || null
-        );
-      } catch (panError) {
-        logger.error(`[DIGILOCKER PAN] Failed to save DigiLocker PAN for User ${userId}: ${panError.message}`);
+        const PanModel = require('../models/panModel');
+        await PanModel.updatePanRecord(Number(userId), {
+          aadhaar_linked: true,
+          masked_aadhaar: result.maskedAadharNumber
+        });
+      } catch (panMaskErr) {
+        logger.warn(`[DIGILOCKER PAN] Failed to update masked_aadhaar for User ${userId}: ${panMaskErr.message}`);
       }
     }
 
