@@ -179,6 +179,16 @@ async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 
                 attachments: [doc.filePath]
             }
         }
+        if (doc.docType === 'DIGILOCKER_PAN' && !documents.digilockerPan) {
+            documents.digilockerPan = {
+                document_name: 'DIGILOCKER_PAN',
+                link: doc.fileUrl,
+                file_name: doc.fileName,
+                mime_type: doc.mimeType,
+                document: doc.filePath,
+                attachments: [doc.filePath]
+            }
+        }
     })
     const aadhaarVerification = await prisma.aadhaarVerification.findUnique({
         where: { userId },
