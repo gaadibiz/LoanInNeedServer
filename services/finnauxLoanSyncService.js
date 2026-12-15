@@ -488,6 +488,7 @@ const syncAllFinnauxLoans = async ({
     // different crmLoanId: also identify it by the application's Finnaux application / loan number.
     let targetAppNumber = null;
     let targetLoanNumber = null;
+    const fallbackDates = [];
 
     if (targetCrmLoanId && targetLoanId === 0) {
         const parsedAppId = parseInt(targetCrmLoanId, 10);
@@ -497,15 +498,31 @@ const syncAllFinnauxLoans = async ({
                 select: {
                     finnauxApplicationNumber: true,
                     loanAccountNumber: true,
+                    createdAt: true,
+                    bumchumSyncedAt: true,
                     finnauxLoanDetail: { select: { finnauxLoanId: true } },
+                    finnauxIntegrationJob: { select: { status: true, finnauxReferenceId: true } },
                     ...(LOAN_APP_SCALAR_FIELDS.has('finnauxLoanId') ? { finnauxLoanId: true } : {})
                 }
             });
             if (app?.finnauxLoanId || app?.finnauxLoanDetail?.finnauxLoanId) {
                 targetLoanId = app.finnauxLoanId || app.finnauxLoanDetail.finnauxLoanId;
+            } else if (app?.finnauxIntegrationJob?.status === 'SUCCESS' && app?.finnauxIntegrationJob?.finnauxReferenceId) {
+                const parsedRef = parseInt(app.finnauxIntegrationJob.finnauxReferenceId, 10);
+                if (Number.isFinite(parsedRef) && parsedRef > 0) {
+                    targetLoanId = parsedRef;
+                }
             }
             targetAppNumber = toOptionalString(app?.finnauxApplicationNumber);
             targetLoanNumber = toOptionalString(app?.loanAccountNumber);
+
+            const addDate = (d) => {
+                if (!d) return;
+                const iso = new Date(d).toISOString().split('T')[0];
+                if (!fallbackDates.includes(iso)) fallbackDates.push(iso);
+            };
+            addDate(app?.bumchumSyncedAt);
+            addDate(app?.createdAt);
         }
         if (targetLoanId === 0) {
             const existingDetail = await prisma.finnauxLoanDetail.findFirst({
@@ -526,49 +543,65 @@ const syncAllFinnauxLoans = async ({
     }
 
     const seenLoanIds = new Set();
+    const targetAppNumUpper = targetAppNumber ? targetAppNumber.toUpperCase() : null;
+    const targetLoanNumUpper = targetLoanNumber ? targetLoanNumber.toUpperCase() : null;
 
-    for (const loanType of loanTypes) {
-        const records = await fetchFinnauxLoanDetails({ loanType, loanId: targetLoanId, toDate });
-        for (const record of records) {
-            const recLoanId = record.loanId ?? record.LoanId;
-            if (recLoanId !== undefined && recLoanId !== null) {
-                if (seenLoanIds.has(Number(recLoanId))) continue;
-                seenLoanIds.add(Number(recLoanId));
-            }
+    const runFetchPass = async (passToDate) => {
+        for (const loanType of loanTypes) {
+            const records = await fetchFinnauxLoanDetails({ loanType, loanId: targetLoanId, toDate: passToDate });
+            for (const record of records) {
+                const recLoanId = record.loanId ?? record.LoanId;
+                if (recLoanId !== undefined && recLoanId !== null) {
+                    if (seenLoanIds.has(Number(recLoanId))) continue;
+                    seenLoanIds.add(Number(recLoanId));
+                }
 
-            if (targetCrmLoanId && targetLoanId === 0) {
-                const recCrmId = toOptionalString(record.crmLoanId ?? record.CrmLoanId);
-                const recAppNumber = toOptionalString(record.ApplicationNumber ?? record.applicationNumber);
-                const recLoanNumber = toOptionalString(record.loanNumber ?? record.LoanNumber);
-                const isTarget = recCrmId === targetCrmLoanId
-                    || (targetAppNumber && recAppNumber === targetAppNumber)
-                    || (targetLoanNumber && recLoanNumber === targetLoanNumber);
-                if (!isTarget) {
-                    continue;
+                if (targetCrmLoanId && targetLoanId === 0) {
+                    const recCrmId = toOptionalString(record.crmLoanId ?? record.CrmLoanId);
+                    const recAppNumber = toOptionalString(record.ApplicationNumber ?? record.applicationNumber);
+                    const recLoanNumber = toOptionalString(record.loanNumber ?? record.LoanNumber);
+                    const isTarget = recCrmId === targetCrmLoanId
+                        || (targetAppNumUpper && recAppNumber && recAppNumber.toUpperCase() === targetAppNumUpper)
+                        || (targetLoanNumUpper && recLoanNumber && recLoanNumber.toUpperCase() === targetLoanNumUpper);
+                    if (!isTarget) {
+                        continue;
+                    }
+                }
+
+                summary.totalFetched += 1;
+                try {
+                    const res = await syncSingleFinnauxLoan(record, { pushToCrm, onlyIfChanged, allowedAppStatuses }, actionItemUuid);
+                    summary.results.push(res);
+                    if (res.skipped) {
+                        summary.skippedCount += 1;
+                    } else if (res.matched) {
+                        summary.syncedCount += 1;
+                    } else {
+                        summary.unmatchedCount += 1;
+                    }
+                    if (res.crmSynced) summary.crmSyncedCount += 1;
+                    if (res.crmSkipped) summary.crmSkippedCount += 1;
+                    if (res.crmError) summary.crmFailedCount += 1;
+                } catch (err) {
+                    summary.errors.push({
+                        loanId: recLoanId ?? null,
+                        message: err.message
+                    });
+                    logger.error(`[FINNAUX SYNC] Error syncing loanId=${recLoanId}: ${err.message}`);
                 }
             }
+        }
+    };
 
-            summary.totalFetched += 1;
-            try {
-                const res = await syncSingleFinnauxLoan(record, { pushToCrm, onlyIfChanged, allowedAppStatuses }, actionItemUuid);
-                summary.results.push(res);
-                if (res.skipped) {
-                    summary.skippedCount += 1;
-                } else if (res.matched) {
-                    summary.syncedCount += 1;
-                } else {
-                    summary.unmatchedCount += 1;
-                }
-                if (res.crmSynced) summary.crmSyncedCount += 1;
-                if (res.crmSkipped) summary.crmSkippedCount += 1;
-                if (res.crmError) summary.crmFailedCount += 1;
-            } catch (err) {
-                summary.errors.push({
-                    loanId: recLoanId ?? null,
-                    message: err.message
-                });
-                logger.error(`[FINNAUX SYNC] Error syncing loanId=${recLoanId}: ${err.message}`);
-            }
+    await runFetchPass(toDate);
+
+    // For older/closed loans where Finnaux's default ToDate='' window returns no match,
+    // retry using the application's bumchumSyncedAt / createdAt dates.
+    if (targetCrmLoanId && targetLoanId === 0 && !toDate && summary.totalFetched === 0 && fallbackDates.length > 0) {
+        for (const fallbackDate of fallbackDates) {
+            logger.info(`[FINNAUX SYNC] No match with ToDate='' for crmLoanId=${targetCrmLoanId}; retrying with ToDate=${fallbackDate}`);
+            await runFetchPass(fallbackDate);
+            if (summary.totalFetched > 0) break;
         }
     }
 
