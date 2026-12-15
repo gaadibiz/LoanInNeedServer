@@ -488,7 +488,6 @@ const syncAllFinnauxLoans = async ({
     // different crmLoanId: also identify it by the application's Finnaux application / loan number.
     let targetAppNumber = null;
     let targetLoanNumber = null;
-    const fallbackDates = [];
 
     if (targetCrmLoanId && targetLoanId === 0) {
         const parsedAppId = parseInt(targetCrmLoanId, 10);
@@ -498,8 +497,6 @@ const syncAllFinnauxLoans = async ({
                 select: {
                     finnauxApplicationNumber: true,
                     loanAccountNumber: true,
-                    createdAt: true,
-                    bumchumSyncedAt: true,
                     finnauxLoanDetail: { select: { finnauxLoanId: true } },
                     finnauxIntegrationJob: { select: { status: true, finnauxReferenceId: true } },
                     ...(LOAN_APP_SCALAR_FIELDS.has('finnauxLoanId') ? { finnauxLoanId: true } : {})
@@ -515,14 +512,6 @@ const syncAllFinnauxLoans = async ({
             }
             targetAppNumber = toOptionalString(app?.finnauxApplicationNumber);
             targetLoanNumber = toOptionalString(app?.loanAccountNumber);
-
-            const addDate = (d) => {
-                if (!d) return;
-                const iso = new Date(d).toISOString().split('T')[0];
-                if (!fallbackDates.includes(iso)) fallbackDates.push(iso);
-            };
-            addDate(app?.bumchumSyncedAt);
-            addDate(app?.createdAt);
         }
         if (targetLoanId === 0) {
             const existingDetail = await prisma.finnauxLoanDetail.findFirst({
@@ -594,16 +583,6 @@ const syncAllFinnauxLoans = async ({
     };
 
     await runFetchPass(toDate);
-
-    // For older/closed loans where Finnaux's default ToDate='' window returns no match,
-    // retry using the application's bumchumSyncedAt / createdAt dates.
-    if (targetCrmLoanId && targetLoanId === 0 && !toDate && summary.totalFetched === 0 && fallbackDates.length > 0) {
-        for (const fallbackDate of fallbackDates) {
-            logger.info(`[FINNAUX SYNC] No match with ToDate='' for crmLoanId=${targetCrmLoanId}; retrying with ToDate=${fallbackDate}`);
-            await runFetchPass(fallbackDate);
-            if (summary.totalFetched > 0) break;
-        }
-    }
 
     logger.info('[FINNAUX SYNC] Cycle complete', {
         totalFetched: summary.totalFetched,
