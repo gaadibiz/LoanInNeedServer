@@ -1,7 +1,10 @@
+const { Prisma } = require('@prisma/client');
 const prisma = require('../utils/prismaClient');
 const logger = require('../utils/logger');
 const { fetchFinnauxLoanDetails } = require('./finnauxApiClient');
 const { updateLoanApplicationToBumchum } = require('./loanService');
+
+const LOAN_APP_SCALAR_FIELDS = new Set(Object.keys(Prisma.LoanApplicationScalarFieldEnum || {}));
 
 /**
  * Mapping from Finnaux's 6 loanStatus values to LoanInNeed's LoanStatus enum
@@ -96,17 +99,19 @@ const normalizeFinnauxLoanRecord = (record = {}) => {
  */
 const resolveLoanApplication = async (normalized) => {
     if (normalized.loanId) {
-        const byFinnauxLoanId = await prisma.loanApplication.findFirst({
-            where: { finnauxLoanId: normalized.loanId },
-            orderBy: { id: 'desc' }
-        });
-        if (byFinnauxLoanId) return byFinnauxLoanId;
-
         const existingDetail = await prisma.finnauxLoanDetail.findUnique({
             where: { finnauxLoanId: normalized.loanId },
             include: { application: true }
         });
         if (existingDetail?.application) return existingDetail.application;
+
+        if (LOAN_APP_SCALAR_FIELDS.has('finnauxLoanId')) {
+            const byFinnauxLoanId = await prisma.loanApplication.findFirst({
+                where: { finnauxLoanId: normalized.loanId },
+                orderBy: { id: 'desc' }
+            });
+            if (byFinnauxLoanId) return byFinnauxLoanId;
+        }
     }
 
     if (normalized.crmLoanId) {
@@ -330,8 +335,7 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
         };
     }
 
-    const appUpdateData = {
-        updatedAt: now,
+    const optionalFinnauxAppFields = {
         finnauxLoanId: normalized.loanId,
         finnauxLoanNumber: normalized.loanNumber,
         finnauxLoanAmount: normalized.loanAmount,
@@ -353,6 +357,15 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
         finnauxLastSyncedAt: now,
         ...(syncSource ? { finnauxLastSyncSource: syncSource } : {})
     };
+
+    const appUpdateData = {
+        updatedAt: now
+    };
+    for (const [key, val] of Object.entries(optionalFinnauxAppFields)) {
+        if (LOAN_APP_SCALAR_FIELDS.has(key)) {
+            appUpdateData[key] = val;
+        }
+    }
     if (mappedStatus) {
         appUpdateData.status = mappedStatus;
     }
@@ -481,10 +494,15 @@ const syncAllFinnauxLoans = async ({
         if (!Number.isNaN(parsedAppId)) {
             const app = await prisma.loanApplication.findUnique({
                 where: { id: parsedAppId },
-                select: { finnauxLoanId: true, finnauxApplicationNumber: true, loanAccountNumber: true }
+                select: {
+                    finnauxApplicationNumber: true,
+                    loanAccountNumber: true,
+                    finnauxLoanDetail: { select: { finnauxLoanId: true } },
+                    ...(LOAN_APP_SCALAR_FIELDS.has('finnauxLoanId') ? { finnauxLoanId: true } : {})
+                }
             });
-            if (app?.finnauxLoanId) {
-                targetLoanId = app.finnauxLoanId;
+            if (app?.finnauxLoanId || app?.finnauxLoanDetail?.finnauxLoanId) {
+                targetLoanId = app.finnauxLoanId || app.finnauxLoanDetail.finnauxLoanId;
             }
             targetAppNumber = toOptionalString(app?.finnauxApplicationNumber);
             targetLoanNumber = toOptionalString(app?.loanAccountNumber);
