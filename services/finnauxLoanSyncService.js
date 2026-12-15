@@ -89,12 +89,26 @@ const normalizeFinnauxLoanRecord = (record = {}) => {
 
 /**
  * Resolves the local LoanApplication matching a normalized Finnaux loan record.
- * Priority: crmLoanId -> finnauxApplicationNumber -> loanAccountNumber.
+ * Priority: finnauxLoanId (LoanApplication / FinnauxLoanDetail) -> crmLoanId -> finnauxApplicationNumber -> loanAccountNumber.
  *
  * @param   {object} normalized
  * @returns {Promise<object|null>}
  */
 const resolveLoanApplication = async (normalized) => {
+    if (normalized.loanId) {
+        const byFinnauxLoanId = await prisma.loanApplication.findFirst({
+            where: { finnauxLoanId: normalized.loanId },
+            orderBy: { id: 'desc' }
+        });
+        if (byFinnauxLoanId) return byFinnauxLoanId;
+
+        const existingDetail = await prisma.finnauxLoanDetail.findUnique({
+            where: { finnauxLoanId: normalized.loanId },
+            include: { application: true }
+        });
+        if (existingDetail?.application) return existingDetail.application;
+    }
+
     if (normalized.crmLoanId) {
         const parsedCrmId = parseInt(normalized.crmLoanId, 10);
         if (!Number.isNaN(parsedCrmId) && String(parsedCrmId) === normalized.crmLoanId) {
@@ -318,6 +332,24 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
 
     const appUpdateData = {
         updatedAt: now,
+        finnauxLoanId: normalized.loanId,
+        finnauxLoanNumber: normalized.loanNumber,
+        finnauxLoanAmount: normalized.loanAmount,
+        finnauxLoanStatus: normalized.loanStatus,
+        finnauxMappedStatus: mappedStatus,
+        finnauxProductName: normalized.productName,
+        finnauxLoanDate: normalized.loanDate,
+        finnauxDueDate: normalized.dueDate,
+        finnauxInterestAmountAsOnDate: normalized.interestAmountAsOnDate,
+        finnauxOverdueInterest: normalized.overdueInterest,
+        finnauxNetPayableAmount: normalized.netPayableAmount,
+        finnauxLastReceiptAmount: normalized.lastReceiptAmount,
+        finnauxLastReceiptDate: normalized.lastReceiptDate,
+        finnauxTotalAmountReceived: normalized.totalAmountReceived,
+        finnauxCurrentOutstandingAmount: normalized.currentOutstandingAmount,
+        finnauxCifNumber: normalized.cifNumber,
+        finnauxClosureSettlementWriteOffDate: normalized.closureSettlementWriteOffDate,
+        finnauxAgreementInterest: normalized.agreementInterest,
         finnauxLastSyncedAt: now,
         ...(syncSource ? { finnauxLastSyncSource: syncSource } : {})
     };
@@ -449,24 +481,29 @@ const syncAllFinnauxLoans = async ({
         if (!Number.isNaN(parsedAppId)) {
             const app = await prisma.loanApplication.findUnique({
                 where: { id: parsedAppId },
-                select: { finnauxApplicationNumber: true, loanAccountNumber: true }
+                select: { finnauxLoanId: true, finnauxApplicationNumber: true, loanAccountNumber: true }
             });
+            if (app?.finnauxLoanId) {
+                targetLoanId = app.finnauxLoanId;
+            }
             targetAppNumber = toOptionalString(app?.finnauxApplicationNumber);
             targetLoanNumber = toOptionalString(app?.loanAccountNumber);
         }
-        const existingDetail = await prisma.finnauxLoanDetail.findFirst({
-            where: {
-                OR: [
-                    ...(Number.isNaN(parsedAppId) ? [] : [{ applicationId: parsedAppId }]),
-                    { crmLoanId: targetCrmLoanId },
-                    ...(targetAppNumber ? [{ applicationNumber: targetAppNumber }] : []),
-                    ...(targetLoanNumber ? [{ loanNumber: targetLoanNumber }] : [])
-                ]
-            },
-            select: { finnauxLoanId: true }
-        });
-        if (existingDetail?.finnauxLoanId) {
-            targetLoanId = existingDetail.finnauxLoanId;
+        if (targetLoanId === 0) {
+            const existingDetail = await prisma.finnauxLoanDetail.findFirst({
+                where: {
+                    OR: [
+                        ...(Number.isNaN(parsedAppId) ? [] : [{ applicationId: parsedAppId }]),
+                        { crmLoanId: targetCrmLoanId },
+                        ...(targetAppNumber ? [{ applicationNumber: targetAppNumber }] : []),
+                        ...(targetLoanNumber ? [{ loanNumber: targetLoanNumber }] : [])
+                    ]
+                },
+                select: { finnauxLoanId: true }
+            });
+            if (existingDetail?.finnauxLoanId) {
+                targetLoanId = existingDetail.finnauxLoanId;
+            }
         }
     }
 
