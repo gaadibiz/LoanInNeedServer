@@ -806,7 +806,7 @@ const handleFinnauxLoanWebhook = asyncHandler(async (req, res) => {
 
     const results = [];
     for (const rec of records) {
-        const result = await syncSingleFinnauxLoan(rec, { pushToCrm: true, onlyIfChanged: false });
+        const result = await syncSingleFinnauxLoan(rec, { pushToCrm: true, onlyIfChanged: false, syncSource: 'WEBHOOK' });
         results.push(result);
     }
 

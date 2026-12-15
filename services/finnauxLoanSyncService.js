@@ -232,7 +232,7 @@ const buildCrmSyncPayload = (application, normalized, mappedStatus, { waitForSyn
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '') => {
-    const { pushToCrm = true, onlyIfChanged = false, allowedAppStatuses = null } = options;
+    const { pushToCrm = true, onlyIfChanged = false, allowedAppStatuses = null, syncSource = null } = options;
     const normalized = normalizeFinnauxLoanRecord(rawRecord);
 
     if (!normalized.loanId) {
@@ -317,7 +317,9 @@ const syncSingleFinnauxLoan = async (rawRecord, options = {}, actionItemUuid = '
     }
 
     const appUpdateData = {
-        updatedAt: now
+        updatedAt: now,
+        finnauxLastSyncedAt: now,
+        ...(syncSource ? { finnauxLastSyncSource: syncSource } : {})
     };
     if (mappedStatus) {
         appUpdateData.status = mappedStatus;
