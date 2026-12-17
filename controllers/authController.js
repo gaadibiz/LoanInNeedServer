@@ -353,12 +353,12 @@ const validateAadhaarExists = asyncHandler(async (req, res) => {
 
   if (userId) {
     const panRecord = await PanModel.findByUserId(userId);
-    if (!panRecord) {
-      return res.status(400).json({
-        success: false,
-        message: 'Please verify your PAN card before validating Aadhaar.'
-      });
-    }
+    // if (!panRecord) {
+    //   return res.status(400).json({
+    //     success: false,
+    //     message: 'Please verify your PAN card before validating Aadhaar.'
+    //   });
+    // }
   }
 
   try {
