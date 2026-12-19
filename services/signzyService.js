@@ -69,6 +69,21 @@ function isUpstreamFailure(error) {
   return false;
 }
 
+const extractSignzyErrorMessage = (error, fallbackMessage) => {
+  const data = error?.response?.data;
+  return (
+    data?.error?.message ||
+    data?.message ||
+    (typeof data === 'string' && data.trim()) ||
+    fallbackMessage
+  );
+};
+
+const ignoreClient4xxError = (err) => {
+  const status = err?.response?.status;
+  return status >= 400 && status < 500;
+};
+
 class SignZyService {
   constructor() {
     this.client = axios.create({
@@ -91,17 +106,20 @@ class SignZyService {
       (data) => {
         return this.client.post(SERVICE_URLS.getEAadhaar, data)
       },
-      'SignZy Digilocker Get e-Aadhaar'
+      'SignZy Digilocker Get e-Aadhaar',
+      { errorFilter: ignoreClient4xxError }
     );
 
     this.digilockerGetDetailsBreaker = createCircuitBreaker(
       (data) => this.client.post(SERVICE_URLS.getDigilockerDetails, data),
-      'SignZy Digilocker Get Details'
+      'SignZy Digilocker Get Details',
+      { errorFilter: ignoreClient4xxError }
     );
 
     this.digilockerGetFilesBreaker = createCircuitBreaker(
       (data) => this.client.post(SERVICE_URLS.getDigilockerFiles, data),
-      'SignZy Digilocker Get Files'
+      'SignZy Digilocker Get Files',
+      { errorFilter: ignoreClient4xxError }
     );
 
     this.phonePrefillBreaker = createCircuitBreaker(
@@ -228,7 +246,9 @@ class SignZyService {
       } else {
         logger.error(`SignZy Get e-Aadhaar execution error: ${error.message}`);
       }
-      throw new BadRequestError('Unable to fetch e-Aadhaar details at this time');
+      throw new BadRequestError(
+        extractSignzyErrorMessage(error, 'Unable to fetch e-Aadhaar details at this time')
+      );
     }
   }
 
@@ -256,7 +276,9 @@ class SignZyService {
       } else {
         logger.error(`SignZy Digilocker Get Details execution error: ${error.message}`);
       }
-      throw new BadRequestError('Unable to fetch DigiLocker details at this time');
+      throw new BadRequestError(
+        extractSignzyErrorMessage(error, 'Unable to fetch DigiLocker details at this time')
+      );
     }
   }
 
@@ -285,7 +307,9 @@ class SignZyService {
       } else {
         logger.error(`SignZy Digilocker Get Files execution error: ${error.message}`);
       }
-      throw new BadRequestError('Unable to fetch DigiLocker files at this time');
+      throw new BadRequestError(
+        extractSignzyErrorMessage(error, 'Unable to fetch DigiLocker files at this time')
+      );
     }
   }
 
