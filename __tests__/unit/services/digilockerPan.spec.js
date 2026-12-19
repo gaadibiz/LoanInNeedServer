@@ -14,7 +14,8 @@ jest.mock('../../../models/aadhaarModel', () => ({
     findByUserId: jest.fn()
 }));
 jest.mock('../../../models/userModel', () => ({
-    findUserById: jest.fn()
+    findUserById: jest.fn(),
+    updateUser: jest.fn()
 }));
 jest.mock('../../../services/signzyService', () => ({
     getDigilockerDetails: jest.fn(),
@@ -124,5 +125,59 @@ describe('DigiLocker PAN Fetch, OCR & Verification Tests', () => {
 
         expect(result).toEqual({ saved: false, reason: 'PAN_NOT_LINKED' });
         expect(signzyService.getDigilockerFiles).not.toHaveBeenCalled();
+    });
+
+    test('saveVerifiedDigilockerPan updates user name, dob, gender when all three are present', async () => {
+        UserModel.findUserById.mockResolvedValue({
+            id: 42,
+            digilockerRequestId: 'req-pan-profile'
+        });
+
+        signzyService.getDigilockerDetails.mockResolvedValue({
+            userDetails: { name: 'RAHUL SHARMA', dob: '15-08-1995', gender: 'M' },
+            files: [{ doctype: 'PANCR', issuerid: 'in.gov.pan', id: 'in.gov.pan-PANCR-NOGPS6763M' }]
+        });
+
+        signzyService.getDigilockerFiles.mockResolvedValue({
+            files: [{ id: 'in.gov.pan-PANCR-NOGPS6763M', file: { pdf: null, xml: null } }]
+        });
+
+        PanModel.findByPanNumber.mockResolvedValue(null);
+        PanModel.findByUserId.mockResolvedValue(null);
+        PanModel.createPanRecord.mockResolvedValue({ id: 10, panNumber: 'NOGPS6763M', verified: true });
+
+        const result = await panService.saveVerifiedDigilockerPan(42);
+
+        expect(result.saved).toBe(true);
+        expect(UserModel.updateUser).toHaveBeenCalledWith(42, {
+            name: 'RAHUL SHARMA',
+            dob: new Date('1995-08-15T00:00:00.000Z'),
+            gender: 'MALE'
+        });
+    });
+
+    test('saveVerifiedDigilockerPan does NOT update user if any of name, dob, or gender is missing', async () => {
+        UserModel.findUserById.mockResolvedValue({
+            id: 42,
+            digilockerRequestId: 'req-pan-partial'
+        });
+
+        signzyService.getDigilockerDetails.mockResolvedValue({
+            userDetails: { name: 'RAHUL SHARMA', dob: '15-08-1995', gender: '' },
+            files: [{ doctype: 'PANCR', issuerid: 'in.gov.pan', id: 'in.gov.pan-PANCR-NOGPS6763M' }]
+        });
+
+        signzyService.getDigilockerFiles.mockResolvedValue({
+            files: [{ id: 'in.gov.pan-PANCR-NOGPS6763M', file: { pdf: null, xml: null } }]
+        });
+
+        PanModel.findByPanNumber.mockResolvedValue(null);
+        PanModel.findByUserId.mockResolvedValue(null);
+        PanModel.createPanRecord.mockResolvedValue({ id: 10, panNumber: 'NOGPS6763M', verified: true });
+
+        const result = await panService.saveVerifiedDigilockerPan(42);
+
+        expect(result.saved).toBe(true);
+        expect(UserModel.updateUser).not.toHaveBeenCalled();
     });
 });

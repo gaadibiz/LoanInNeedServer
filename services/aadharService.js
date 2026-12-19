@@ -6,6 +6,7 @@ const signzyService = require('./signzyService');
 const documentService = require('./documentService');
 const logger = require('../utils/logger');
 const { BadRequestError, NotFoundError } = require('../GlobalExceptionHandler/exception');
+const { extractVerifiedUserProfile } = require('../utils/digilockerProfileHelper');
 
 const decodeProviderFile = (value) => {
   if (!value) return null;
@@ -258,7 +259,22 @@ class AadhaarService {
         };
 
         await AddressModel.upsertAddress(user.id, addressData, tx);
-        await UserModel.updateUser(user.id, { digilockerStatus: 'CONSENT_COMPLETED' }, tx);
+        const verifiedUserProfile = extractVerifiedUserProfile({
+          name: eAadhaar?.name || eAadhaar?.rawResponse?.name,
+          dob: eAadhaar?.dob || eAadhaar?.rawResponse?.dob,
+          gender: eAadhaar?.gender || eAadhaar?.rawResponse?.gender,
+        });
+        await UserModel.updateUser(
+          user.id,
+          {
+            digilockerStatus: 'CONSENT_COMPLETED',
+            ...(verifiedUserProfile || {}),
+          },
+          tx
+        );
+        if (verifiedUserProfile) {
+          logger.info(`[DIGILOCKER] Updated user ${user.id} profile (name, dob, gender) from e-Aadhaar`);
+        }
       }, {
         maxWait: 10000,
         timeout: 30000

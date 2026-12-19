@@ -8,6 +8,10 @@ const documentService = require('./documentService');
 const ocrService = require('./ocrService');
 const logger = require('../utils/logger');
 const { BadRequestError, NotFoundError } = require('../GlobalExceptionHandler/exception');
+const {
+  extractVerifiedUserProfile,
+  extractProfileFromPanXml,
+} = require('../utils/digilockerProfileHelper');
 
 class PanService {
 
@@ -229,6 +233,21 @@ class PanService {
       await PanModel.updatePanRecord(parsedUserId, panPayload);
     } else {
       await PanModel.createPanRecord(parsedUserId, panPayload);
+    }
+
+    const xmlProfile = extractProfileFromPanXml(xmlText);
+    const verifiedUserProfile = extractVerifiedUserProfile({
+      name: xmlProfile.name || details?.userDetails?.name,
+      dob: xmlProfile.dob || details?.userDetails?.dob,
+      gender: xmlProfile.gender || details?.userDetails?.gender,
+    });
+    if (verifiedUserProfile) {
+      try {
+        await UserModel.updateUser(parsedUserId, verifiedUserProfile);
+        logger.info(`[DIGILOCKER PAN] Updated user ${parsedUserId} profile (name, dob, gender) from DigiLocker`);
+      } catch (userUpdateErr) {
+        logger.warn(`[DIGILOCKER PAN] Failed to update user ${parsedUserId} profile: ${userUpdateErr.message}`);
+      }
     }
 
     logger.info(`[DIGILOCKER PAN] ✅ Saved & verified PAN ${cleanPan} for user ${parsedUserId}`);
