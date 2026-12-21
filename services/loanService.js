@@ -517,75 +517,83 @@ async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3,
             ? process.env.BUMCHUM_SAVE_LEAD_BASE_URL.replace(/\/create-external-leads$/, '/update-external-lead')
             : `${process.env.BUMCHUM_SAVE_LEAD_BASE_URL.replace(/\/+$/, '')}/update-external-lead`;
 
+        const payload = {
+            user,
+            application: application || {},
+            aadhaarVerification: aadhaarVerification || {},
+            addressDetail: addressDetail || {},
+            businessDetail: businessDetail || {},
+            employeeDetail: employeeDetail || {},
+            userLocation: userLocation || {},
+            documents: {},
+            phonePreFillDetails: phonePreFillDetails?.response || {},
+            mobile_no: user?.phone ? String(user.phone).replace(/^\+91/, '') : undefined,
+            name: user?.name || undefined,
+            email: user?.email || undefined,
+            gender: user?.gender || undefined,
+            loan_amount: application?.loanAmount ?? undefined,
+            loan_type: application?.loanType || undefined,
+            disbursement_date: disbursementDate,
+            loan_date: disbursementDate,
+            loan_account_number: application?.finnauxLoanNumber || application?.loanAccountNumber || undefined,
+            finnaux_application_number: application?.finnauxApplicationNumber || undefined,
+            reloan: application?.reloan ?? undefined,
+            profile_type: user?.profileType || undefined,
+            isBlacklisted: application?.blacklist ? '1' : '0',
+            employee_name: application?.employeeName || undefined,
+            ip_address: application?.ipAddress || ipQualityDetail?.ipAddress || undefined,
+            pan_number: user?.panVerification?.panNumber || undefined,
+            aadhaar_number: aadhaarVerification?.aadhaarNumber || undefined,
+            address_line1: addressDetail?.permanentAddress || undefined,
+            city: addressDetail?.city || undefined,
+            state: addressDetail?.state || undefined,
+            postal_code: addressDetail?.postalCode || undefined,
+            company_address: employeeDetail?.companyAddress || undefined,
+            monthly_income: employeeDetail?.monthlyIncome ?? undefined,
+            employment_type: employeeDetail?.employmentType || undefined,
+            country_code: '+91',
+            id: application.id || null,
+            user_id: user.id || null,
+            source: 'WEBSITE',
+            priority: 'HOT',
+            form_name: 'LOAN_IN_NEED',
+            incoming_request: 'LOAN_IN_NEED',
+            category_name: 'Loan Application',
+            date_of_visit: new Date().toISOString(),
+            cancellation_dead_reason: application.reason || '',
+            ipQualityDetail: ipQualityDetail,
+            isPanVerified: user.panVerification && user.panVerification.verified ? '1' : '0',
+            isEmailVerified: user.email && user.emailVerified ? '1' : '0',
+            isAadhaarVerified: aadhaarVerification && aadhaarVerification.verified && user.digilockerStatus === 'CONSENT_COMPLETED' ? '1' : '0',
+            IPStatus: ipQualityDetail ? (String(ipQualityDetail.recentAbuse) === 'true' || Number(ipQualityDetail.fraudScore)) > 0 ? 'F' : 'P' : 'N/A',
+            employment_type_uuid: employeeDetail?.employmentType === 'SALARIED' ? 'e54e543d-a20e-47b5-8bf1-a087e910d92b' : '3d9d2e30-2754-49f8-be31-3a14c1d720b7',
+            action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',
+            ...utm,
+            stage,
+            ...data
+        };
+
+        const REQUEST_TIMEOUT_MS = 45000;
         try {
-            await axios.post(updateLeadUrl,
-                {
-                    user,
-                    application: application || {},
-                    aadhaarVerification: aadhaarVerification || {},
-                    addressDetail: addressDetail || {},
-                    businessDetail: businessDetail || {},
-                    employeeDetail: employeeDetail || {},
-                    userLocation: userLocation || {},
-                    documents: {},
-                    phonePreFillDetails: phonePreFillDetails?.response || {},
-                    mobile_no: user?.phone ? String(user.phone).replace(/^\+91/, '') : undefined,
-                    name: user?.name || undefined,
-                    email: user?.email || undefined,
-                    gender: user?.gender || undefined,
-                    loan_amount: application?.loanAmount ?? undefined,
-                    loan_type: application?.loanType || undefined,
-                    disbursement_date: disbursementDate,
-                    loan_date: disbursementDate,
-                    loan_account_number: application?.finnauxLoanNumber || application?.loanAccountNumber || undefined,
-                    finnaux_application_number: application?.finnauxApplicationNumber || undefined,
-                    reloan: application?.reloan ?? undefined,
-                    profile_type: user?.profileType || undefined,
-                    isBlacklisted: application?.blacklist ? '1' : '0',
-                    employee_name: application?.employeeName || undefined,
-                    ip_address: application?.ipAddress || ipQualityDetail?.ipAddress || undefined,
-                    pan_number: user?.panVerification?.panNumber || undefined,
-                    aadhaar_number: aadhaarVerification?.aadhaarNumber || undefined,
-                    address_line1: addressDetail?.permanentAddress || undefined,
-                    city: addressDetail?.city || undefined,
-                    state: addressDetail?.state || undefined,
-                    postal_code: addressDetail?.postalCode || undefined,
-                    company_address: employeeDetail?.companyAddress || undefined,
-                    monthly_income: employeeDetail?.monthlyIncome ?? undefined,
-                    employment_type: employeeDetail?.employmentType || undefined,
-                    country_code: '+91',
-                    id: application.id || null,
-                    user_id: user.id || null,
-                    source: 'WEBSITE',
-                    priority: 'HOT',
-                    form_name: 'LOAN_IN_NEED',
-                    incoming_request: 'LOAN_IN_NEED',
-                    category_name: 'Loan Application',
-                    date_of_visit: new Date().toISOString(),
-                    cancellation_dead_reason: application.reason || '',
-                    ipQualityDetail: ipQualityDetail,
-                    isPanVerified: user.panVerification && user.panVerification.verified ? '1' : '0',
-                    isEmailVerified: user.email && user.emailVerified ? '1' : '0',
-                    isAadhaarVerified: aadhaarVerification && aadhaarVerification.verified && user.digilockerStatus === 'CONSENT_COMPLETED' ? '1' : '0',
-                    IPStatus: ipQualityDetail ? (String(ipQualityDetail.recentAbuse) === 'true' || Number(ipQualityDetail.fraudScore)) > 0 ? 'F' : 'P' : 'N/A',
-                    employment_type_uuid: employeeDetail?.employmentType === 'SALARIED' ? 'e54e543d-a20e-47b5-8bf1-a087e910d92b' : '3d9d2e30-2754-49f8-be31-3a14c1d720b7',
-                    action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',
-                    ...utm,
-                    stage,
-                    ...data
-                }, {
+            const resp = await axios.post(updateLeadUrl, payload, {
                 headers: {
                     'auth-Key': process.env.BUMCHUM_AUTH_KEY,
                     'Content-Type': 'application/json'
                 },
-                timeout: 15000
+                timeout: REQUEST_TIMEOUT_MS
             });
+            logger.info(
+                `[BUMCHUM] Updated application appId=${application.id}, userId=${userId}, status=${payload.actual_status || application.status} (http=${resp.status})`
+            );
+            return true;
         } catch (error) {
-            console.error('Error sending loan application to Bumchum:', error);
+            const httpStatus = error?.response?.status;
+            const errDetail = error?.response?.data ? JSON.stringify(error.response.data) : error?.message;
+            logger.error(
+                `[BUMCHUM] Failed updating appId=${application.id}, userId=${userId}, status=${payload.actual_status || application.status} (http=${httpStatus || 'N/A'}): ${errDetail}`
+            );
             throw error;
         }
-
-        return true;
     } catch (error) {
         console.error(`[BUMCHUM] Error sending application appId=${application.id} for userId=${userId} to Bumchum:`, error?.message || error);
         throw error;

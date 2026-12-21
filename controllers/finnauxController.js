@@ -717,7 +717,7 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
             status: uppercaseStatus,
             reason: reason || loanApplication.reason,
             employeeName: employeeName || loanApplication.employeeName,
-            finnauxApplicationNumber: req.body.applicationNumber,
+            finnauxApplicationNumber: finnauxApplicationNumber || loanApplication.finnauxApplicationNumber,
             updatedAt: new Date()
         }
     });
@@ -759,9 +759,11 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
                 id: updatedApplication.id,
                 actual_status: updatedApplication.status,
                 reason: updatedApplication?.reason,
-            })
+            });
         } catch (e) {
-            console.log("Error updating Loan Application to Bumchum", e)
+            logger.error(
+                `[FINNAUX -> BUMCHUM] Failed to update CRM for appId=${updatedApplication.id}, userId=${updatedApplication.userId}, status=${updatedApplication.status}: ${e?.message || e}`
+            );
         }
     })();
 });
