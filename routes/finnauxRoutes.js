@@ -20,6 +20,7 @@ router.put('/webhook/loan-update', verifyFinnauxWebhookAuth, finnauxController.h
 
 // Pull sync & query endpoints for Finnaux Get_CompleteDetail_ForNaveen
 router.post('/loans/sync', verifyFinnauxWebhookAuth, finnauxController.syncFinnauxLoans);
+router.post('/applications/batch-details', verifyFinnauxWebhookAuth, finnauxController.getBatchApplicationsWithoutDocuments);
 router.get('/loans/details', verifyApiKey, finnauxController.getFinnauxLoanDetails);
 router.get('/loans/details/:id', verifyApiKey, finnauxController.getFinnauxLoanDetailById);
 

@@ -965,6 +965,119 @@ const getFinnauxLoanDetailById = asyncHandler(async (req, res) => {
     });
 });
 
+/**
+ * @desc    Batch fetch LoanApplication details (without documents) for CRM fresh-lead sync
+ * @route   POST /api/finnaux/applications/batch-details
+ * @access  Private (x-api-key / Authorization: Key)
+ */
+const getBatchApplicationsWithoutDocuments = asyncHandler(async (req, res) => {
+    const rawIds = Array.isArray(req.body?.applicationIds) ? req.body.applicationIds : [];
+    const applicationIds = [...new Set(
+        rawIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
+    )];
+
+    if (applicationIds.length === 0) {
+        return res.status(200).json({
+            success: true,
+            count: 0,
+            applications: []
+        });
+    }
+
+    const apps = await prisma.loanApplication.findMany({
+        where: { id: { in: applicationIds } },
+        include: {
+            user: {
+                include: {
+                    panVerification: true,
+                    aadhaarVerification: true,
+                    address: true,
+                    employment: true,
+                    business: true,
+                    ipQualityDetail: true,
+                    utm: true
+                }
+            }
+        }
+    });
+
+    const applications = apps.map((app) => {
+        const user = app.user || {};
+        const { password: _password, ...safeUser } = user;
+        const panVerification = user.panVerification || {};
+        const aadhaarVerification = user.aadhaarVerification || {};
+        const addressDetail = user.address || {};
+        const employeeDetail = user.employment || {};
+        const businessDetail = user.business || {};
+        const ipQualityDetail = user.ipQualityDetail || null;
+        const utm = user.utm || {};
+
+        let stage = 1;
+        if (panVerification?.verified && aadhaarVerification?.verified && user?.digilockerStatus === 'CONSENT_COMPLETED') {
+            stage = 2;
+        }
+        if (stage >= 2 && (employeeDetail?.employerName || businessDetail?.businessName) && addressDetail?.permanentAddress) {
+            stage = 3;
+        }
+
+        const disbursementDate = app.finnauxLoanDate || null;
+
+        return {
+            id: app.id,
+            user_id: app.userId,
+            actual_status: app.status,
+            application: {
+                ...app,
+                user: undefined
+            },
+            user: safeUser,
+            aadhaarVerification,
+            addressDetail,
+            businessDetail,
+            employeeDetail,
+            documents: {},
+            mobile_no: user.phone ? String(user.phone).replace(/^\+91/, '') : undefined,
+            name: user.name || undefined,
+            email: user.email || undefined,
+            gender: user.gender || undefined,
+            loan_amount: app.loanAmount ?? undefined,
+            loan_type: app.loanType || undefined,
+            disbursement_date: disbursementDate,
+            loan_date: disbursementDate,
+            loan_account_number: app.finnauxLoanNumber || app.loanAccountNumber || undefined,
+            finnaux_application_number: app.finnauxApplicationNumber || undefined,
+            finnaux_loan_number: app.finnauxLoanNumber || undefined,
+            reloan: app.reloan ?? undefined,
+            profile_type: user.profileType || undefined,
+            isBlacklisted: app.blacklist ? '1' : '0',
+            employee_name: app.employeeName || undefined,
+            reason: app.reason || '',
+            cancellation_dead_reason: app.reason || '',
+            ip_address: app.ipAddress || ipQualityDetail?.ipAddress || undefined,
+            pan_number: panVerification.panNumber || undefined,
+            aadhaar_number: aadhaarVerification.aadhaarNumber || undefined,
+            address_line1: addressDetail.permanentAddress || undefined,
+            city: addressDetail.city || undefined,
+            state: addressDetail.state || undefined,
+            postal_code: addressDetail.postalCode || undefined,
+            company_address: employeeDetail.companyAddress || undefined,
+            monthly_income: employeeDetail.monthlyIncome ?? undefined,
+            employment_type: employeeDetail.employmentType || undefined,
+            isPanVerified: panVerification.verified ? '1' : '0',
+            isEmailVerified: user.email && user.emailVerified ? '1' : '0',
+            isAadhaarVerified: aadhaarVerification.verified && user.digilockerStatus === 'CONSENT_COMPLETED' ? '1' : '0',
+            stage,
+            ...utm
+        };
+    });
+
+    return res.status(200).json({
+        success: true,
+        count: applications.length,
+        applications
+    });
+});
+
 module.exports = {
     triggerFinnauxIntegration,
     getFinnauxRawPayloads,
@@ -973,6 +1086,7 @@ module.exports = {
     handleFinnauxLoanWebhook,
     syncFinnauxLoans,
     getFinnauxLoanDetails,
-    getFinnauxLoanDetailById
+    getFinnauxLoanDetailById,
+    getBatchApplicationsWithoutDocuments
 };
 
