@@ -757,7 +757,7 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
                 user_id: updatedApplication.userId,
                 updated_by_source: 'FINNAUX',
                 id: updatedApplication.id,
-                actual_status: updatedApplication.status,
+                actual_status: updatedApplication.status === 'PENDING' ? 'FRESH' : updatedApplication.status,
                 reason: updatedApplication?.reason,
             });
         } catch (e) {
@@ -1024,12 +1024,15 @@ const getBatchApplicationsWithoutDocuments = asyncHandler(async (req, res) => {
 
         const disbursementDate = app.finnauxLoanDate || null;
 
+        const mappedStatus = app.status === 'PENDING' ? 'FRESH' : app.status;
+
         return {
             id: app.id,
             user_id: app.userId,
-            actual_status: app.status,
+            actual_status: mappedStatus,
             application: {
                 ...app,
+                status: mappedStatus,
                 user: undefined
             },
             user: safeUser,

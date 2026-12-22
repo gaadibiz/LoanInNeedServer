@@ -71,6 +71,11 @@ function buildSignupRedirectUrl(params = {}) {
     return `${FRONTEND_URL}/login${query ? `?${query}` : ''}`;
 }
 
+function mapBumchumActualStatus(status) {
+    if (!status) return status;
+    return String(status).trim().toUpperCase() === 'PENDING' ? 'FRESH' : status;
+}
+
 async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 3) {
     const user = await prisma.user.findUnique({
         where: { id: userId },
@@ -316,9 +321,14 @@ async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 
     console.log(saveLeadUrl, user)
 
     try {
+        const mappedApp =
+            application && application.status
+                ? { ...application, status: mapBumchumActualStatus(application.status) }
+                : (application || {});
         await axios.post(saveLeadUrl, {
             user,
-            application: application || {},
+            application: mappedApp,
+            ...(mappedApp.status ? { actual_status: mappedApp.status } : {}),
             aadhaarVerification: aadhaarVerification || {},
             addressDetail: addressDetail || {},
             businessDetail: businessDetail || {},
@@ -344,6 +354,8 @@ async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 
             employment_type_uuid: employeeDetail?.employmentType === 'SALARIED' ? 'e54e543d-a20e-47b5-8bf1-a087e910d92b' : '3d9d2e30-2754-49f8-be31-3a14c1d720b7',
             action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',
             isBlacklisted: (isBlocked || application.blacklist) ? '1' : '0',
+            reloan: application?.reloan ?? 0,
+            is_reloan: application?.reloan ? 1 : 0,
             ...utm,
             stage
         }, {
@@ -573,6 +585,14 @@ async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3,
             ...data
         };
 
+        const resolvedActualStatus = mapBumchumActualStatus(payload.actual_status || application?.status);
+        if (resolvedActualStatus) {
+            payload.actual_status = resolvedActualStatus;
+        }
+        if (payload.application?.status === 'PENDING') {
+            payload.application = { ...payload.application, status: 'FRESH' };
+        }
+
         const REQUEST_TIMEOUT_MS = 45000;
         try {
             const resp = await axios.post(updateLeadUrl, payload, {
@@ -601,13 +621,20 @@ async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3,
 }
 
 async function updateLoanApplicationToBumchum(data) {
+    const normalizedData = data ? { ...data } : data;
+    if (normalizedData?.actual_status) {
+        normalizedData.actual_status = mapBumchumActualStatus(normalizedData.actual_status);
+    }
+    if (normalizedData?.application?.status === 'PENDING') {
+        normalizedData.application = { ...normalizedData.application, status: 'FRESH' };
+    }
     const updateLeadUrl = process.env.BUMCHUM_SAVE_LEAD_BASE_URL.endsWith('/create-external-leads')
         ? process.env.BUMCHUM_SAVE_LEAD_BASE_URL.replace(/\/create-external-leads$/, '/update-external-lead')
         : `${process.env.BUMCHUM_SAVE_LEAD_BASE_URL.replace(/\/+$/, '')}/update-external-lead`;
 
     try {
         const response = await axios.post(updateLeadUrl,
-            data, {
+            normalizedData, {
             headers: {
                 'auth-Key': process.env.BUMCHUM_AUTH_KEY,
                 'Content-Type': 'application/json'
@@ -755,9 +782,24 @@ async function createLoanApplication(userId, loanAmount, loanType, reqAttributio
     }
 
     // 3. Create Application with Attribution
-    // If this user already has a prior application, flag this one as a re-apply
-    // (reason: '1') so Finnaux can see it's not the user's first application.
-    const priorApplication = await prisma.loanApplication.findFirst({ where: { userId } });
+    // Mark reloan = 1 only if the user already has a disbursed/closed/settled/written-off/overdue loan
+    const RELOAN_PRIOR_STATUSES = [
+        'LIVE',
+        'CLOSED',
+        'DISBUSTED',
+        'COMPLETED',
+        'SETTLED',
+        'WRITTEN_OFF',
+        'OVERDUE',
+        'PARTIALLY_PAID',
+    ];
+    const priorApplication = await prisma.loanApplication.findFirst({
+        where: {
+            userId,
+            status: { in: RELOAN_PRIOR_STATUSES },
+        },
+        select: { id: true, status: true },
+    });
 
     // Check Bumchum Block Status
     let isBlacklisted = false;
@@ -786,7 +828,7 @@ async function createLoanApplication(userId, loanAmount, loanType, reqAttributio
             attributionSource: attributionSource,
             ipAddress: ipAddress,
             blacklist: isBlacklisted,
-            //reloan: priorApplication ? true : false,
+            reloan: priorApplication ? 1 : 0,
             //reason: priorApplication ? '1' : null
         }
     });

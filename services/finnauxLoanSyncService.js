@@ -188,7 +188,7 @@ const buildCrmSyncPayload = (application, normalized, mappedStatus, { waitForSyn
         id: application.id,
         updated_by_source: 'FINNAUX',
         waitForSync,
-        actual_status: statusToSend,
+        actual_status: statusToSend === 'PENDING' ? 'FRESH' : statusToSend,
         reason: reason || undefined,
         approved_loan_amount: normalized.loanAmount ?? undefined,
         loan_date: normalized.loanDate || undefined,
