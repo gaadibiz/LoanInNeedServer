@@ -14,6 +14,9 @@ router.get('/applications/get-loan-applications-documents', verifyApiKey, finnau
 // An endpoint for Finnaux to update the status of the loan application (using loanApplicationId from the rawRequest payload)
 router.put('/applications/update-status/:id', verifyApiKey, finnauxController.updateLoanStatusFromFinnaux);
 
+// Update PENDING loan application status when changed in CRM (landmark_erp_api)
+router.put('/applications/crm-status/:id', verifyFinnauxWebhookAuth, finnauxController.updatePendingApplicationStatusFromCrm);
+
 // Real-time outbound webhook from Finnaux (19-field Loan Closer / Write-Off / Settlement / Live updates)
 router.post('/webhook/loan-update', verifyFinnauxWebhookAuth, finnauxController.handleFinnauxLoanWebhook);
 router.put('/webhook/loan-update', verifyFinnauxWebhookAuth, finnauxController.handleFinnauxLoanWebhook);

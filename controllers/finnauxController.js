@@ -1083,6 +1083,110 @@ const getBatchApplicationsWithoutDocuments = asyncHandler(async (req, res) => {
     });
 });
 
+/**
+ * @desc    Update a PENDING loan application's status from CRM (landmark_erp_api)
+ *          when an action item's status changes (newStatus !== oldStatus).
+ *          Applications in any status other than PENDING are never modified.
+ * @route   PUT /api/finnaux/applications/crm-status/:id
+ * @access  Private (x-api-key / Authorization: Key)
+ */
+const updatePendingApplicationStatusFromCrm = asyncHandler(async (req, res) => {
+    const rawId = req.params?.id || req.body?.applicationId || req.body?.id;
+    const applicationId = parseInt(rawId, 10);
+    if (!applicationId || isNaN(applicationId)) {
+        throw new BadRequestError(`Invalid loanApplicationId: ${rawId}`);
+    }
+
+    const rawStatus = String(req.body?.actual_status || req.body?.status || '').trim().toUpperCase();
+    if (!rawStatus) {
+        throw new BadRequestError('Status is required.');
+    }
+
+    const statusAliasMap = {
+        FRESH: 'PENDING',
+        PENDING: 'PENDING',
+        PARTIALLY_FILLED: 'PENDING',
+        SUBMITTED: 'PENDING',
+        FOLLOWUP: 'PENDING',
+        DISBURSED: 'DISBUSTED',
+        DISBUSTED: 'DISBUSTED'
+    };
+    const mappedStatus = statusAliasMap[rawStatus] || rawStatus;
+
+    const validLoanStatuses = [
+        'PENDING', 'APPROVED', 'REJECTED', 'CLOSED', 'HOLD', 'IN_PROGRESS',
+        'COMPLETED', 'DISBUSTED', 'LIVE', 'OVERDUE', 'PARTIALLY_PAID', 'SETTLED', 'WRITTEN_OFF'
+    ];
+
+    if (!validLoanStatuses.includes(mappedStatus)) {
+        return res.status(200).json({
+            success: false,
+            updated: false,
+            skipped: true,
+            reason: 'UNSUPPORTED_LOAN_STATUS',
+            receivedStatus: rawStatus,
+        });
+    }
+
+    const loanApplication = await prisma.loanApplication.findUnique({
+        where: { id: applicationId },
+        select: { id: true, status: true, reason: true, employeeName: true },
+    });
+
+    if (!loanApplication) {
+        throw new NotFoundError(`Loan Application not found for id: ${applicationId}`);
+    }
+
+    if (loanApplication.status !== 'PENDING') {
+        logger.info(
+            `[CRM -> LIN] Skipping status update for appId=${applicationId}: current status is ${loanApplication.status} (only PENDING allowed)`
+        );
+        return res.status(200).json({
+            success: false,
+            updated: false,
+            skipped: true,
+            reason: 'ONLY_PENDING_APPLICATIONS_CAN_BE_UPDATED',
+            currentStatus: loanApplication.status,
+        });
+    }
+
+    if (mappedStatus === loanApplication.status) {
+        return res.status(200).json({
+            success: true,
+            updated: false,
+            skipped: true,
+            reason: 'STATUS_UNCHANGED',
+            currentStatus: loanApplication.status,
+        });
+    }
+
+    const updatedApplication = await prisma.loanApplication.update({
+        where: { id: loanApplication.id },
+        data: {
+            status: mappedStatus,
+            reason: req.body?.reason || loanApplication.reason,
+            updatedAt: new Date(),
+        },
+        select: {
+            id: true,
+            userId: true,
+            status: true,
+            reason: true,
+            employeeName: true,
+        },
+    });
+
+    logger.info(
+        `[CRM -> LIN] Updated PENDING LoanApplication appId=${updatedApplication.id} from PENDING to ${updatedApplication.status}`
+    );
+
+    return res.status(200).json({
+        success: true,
+        updated: true,
+        data: updatedApplication,
+    });
+});
+
 module.exports = {
     triggerFinnauxIntegration,
     getFinnauxRawPayloads,
@@ -1092,6 +1196,7 @@ module.exports = {
     syncFinnauxLoans,
     getFinnauxLoanDetails,
     getFinnauxLoanDetailById,
-    getBatchApplicationsWithoutDocuments
+    getBatchApplicationsWithoutDocuments,
+    updatePendingApplicationStatusFromCrm
 };
 
