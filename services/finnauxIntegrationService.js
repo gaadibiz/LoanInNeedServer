@@ -195,11 +195,11 @@ const buildFinnauxJobPayload = async (userId, applicationId, ipAddress, client =
         }
     });
 
-    if (!user || !application || !aadhaarVerification || !panVerification) {
-        throw new Error('User record not found in database.', user, "-USER-", application, "-APP-", aadhaarVerification, "-AADHAAR-", panVerification, "-PAN-");
+    if (!user || !application) {
+        throw new Error('User or application record not found in database.');
     }
 
-    let utm = await prisma.utm.findUnique({
+    let utm = await client.utm.findUnique({
         where: { userId },
         select: {
             utmSource: true,
@@ -217,10 +217,10 @@ const buildFinnauxJobPayload = async (userId, applicationId, ipAddress, client =
         user,
         employee,
         business,
-        aadhaarVerification,
+        aadhaarVerification || {},
         {},
         latestLocation,
-        panVerification,
+        panVerification || {},
         ipAddress,
         utm
     );

@@ -580,6 +580,21 @@ const getFinnauxRawPayloads = asyncHandler(async (req, res) => {
     });
 });
 
+const resolveCrmDocumentUrl = (rawUrl) => {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    const cleanPath = trimmed.replace(/^\/+/, '');
+    if (process.env.DO_SPACES_BUCKET && process.env.DO_SPACES_ENDPOINT) {
+        try {
+            const endpointHost = new URL(process.env.DO_SPACES_ENDPOINT).host;
+            return `https://${process.env.DO_SPACES_BUCKET}.${endpointHost}/${cleanPath}`;
+        } catch (_) { }
+    }
+    return trimmed;
+};
+
 const getFinnauxUserDocuments = asyncHandler(async (req, res) => {
     const { id } = req.query;
     if (!id) {
@@ -1083,6 +1098,60 @@ const getBatchApplicationsWithoutDocuments = asyncHandler(async (req, res) => {
     });
 });
 
+const {
+    normalizeGender,
+    parseDobToDate,
+} = require('../utils/digilockerProfileHelper');
+
+const CRM_STATUS_ALIAS_MAP = {
+    FRESH: 'PENDING',
+    PENDING: 'PENDING',
+    PARTIALLY_FILLED: 'PENDING',
+    SUBMITTED: 'PENDING',
+    FOLLOWUP: 'PENDING',
+    DISBURSED: 'DISBUSTED',
+    DISBUSTED: 'DISBUSTED',
+};
+
+const VALID_LOAN_STATUSES = [
+    'PENDING', 'APPROVED', 'REJECTED', 'CLOSED', 'HOLD', 'IN_PROGRESS',
+    'COMPLETED', 'DISBUSTED', 'LIVE', 'OVERDUE', 'PARTIALLY_PAID', 'SETTLED', 'WRITTEN_OFF',
+];
+
+const RELOAN_PRIOR_STATUSES = [
+    'LIVE', 'CLOSED', 'DISBUSTED', 'COMPLETED', 'SETTLED', 'WRITTEN_OFF', 'OVERDUE', 'PARTIALLY_PAID',
+];
+
+function mapCrmStatusToLoanStatus(rawStatus, fallback = null) {
+    if (!rawStatus) return fallback;
+    const upper = String(rawStatus).trim().toUpperCase();
+    const mapped = CRM_STATUS_ALIAS_MAP[upper] || upper;
+    return VALID_LOAN_STATUSES.includes(mapped) ? mapped : fallback;
+}
+
+function mapCrmLoanType(rawLoanType) {
+    const valid = [
+        'MEDICAL_EMERGENCY', 'EDUCATION', 'HOME_RENOVATION',
+        'DEBT_CONSOLIDATION', 'WEDDING', 'BUSINESS', 'TRAVEL', 'OTHER',
+    ];
+    if (!rawLoanType) return 'OTHER';
+    const normalized = String(rawLoanType).trim().toUpperCase().replace(/\s+/g, '_');
+    return valid.includes(normalized) ? normalized : 'OTHER';
+}
+
+function mapCrmDocType(docName) {
+    const name = String(docName || '').toLowerCase();
+    if (/aadhaar|aadhar/.test(name)) return 'AADHAAR';
+    if (/pan/.test(name)) return 'PAN';
+    if (/bank/.test(name)) return 'BANK_STATEMENT';
+    if (/salary|pay[\s_-]*slip/.test(name)) return 'PAY_SLIP';
+    if (/photo|selfie/.test(name)) return 'PHOTO';
+    if (/signature|sign/.test(name)) return 'SIGNATURE';
+    if (/gst/.test(name)) return 'GST_CERTIFICATE';
+    if (/trade/.test(name)) return 'TRADE_LICENSE';
+    return null;
+}
+
 /**
  * @desc    Update a PENDING loan application's status from CRM (landmark_erp_api)
  *          when an action item's status changes (newStatus !== oldStatus).
@@ -1102,23 +1171,9 @@ const updatePendingApplicationStatusFromCrm = asyncHandler(async (req, res) => {
         throw new BadRequestError('Status is required.');
     }
 
-    const statusAliasMap = {
-        FRESH: 'PENDING',
-        PENDING: 'PENDING',
-        PARTIALLY_FILLED: 'PENDING',
-        SUBMITTED: 'PENDING',
-        FOLLOWUP: 'PENDING',
-        DISBURSED: 'DISBUSTED',
-        DISBUSTED: 'DISBUSTED'
-    };
-    const mappedStatus = statusAliasMap[rawStatus] || rawStatus;
+    const mappedStatus = mapCrmStatusToLoanStatus(rawStatus, null);
 
-    const validLoanStatuses = [
-        'PENDING', 'APPROVED', 'REJECTED', 'CLOSED', 'HOLD', 'IN_PROGRESS',
-        'COMPLETED', 'DISBUSTED', 'LIVE', 'OVERDUE', 'PARTIALLY_PAID', 'SETTLED', 'WRITTEN_OFF'
-    ];
-
-    if (!validLoanStatuses.includes(mappedStatus)) {
+    if (!mappedStatus) {
         return res.status(200).json({
             success: false,
             updated: false,
@@ -1160,20 +1215,63 @@ const updatePendingApplicationStatusFromCrm = asyncHandler(async (req, res) => {
         });
     }
 
-    const updatedApplication = await prisma.loanApplication.update({
-        where: { id: loanApplication.id },
-        data: {
-            status: mappedStatus,
-            reason: req.body?.reason || loanApplication.reason,
-            updatedAt: new Date(),
-        },
-        select: {
-            id: true,
-            userId: true,
-            status: true,
-            reason: true,
-            employeeName: true,
-        },
+    const updatedApplication = await prisma.$transaction(async (tx) => {
+        const updatedApp = await tx.loanApplication.update({
+            where: { id: loanApplication.id },
+            data: {
+                status: mappedStatus,
+                reason: req.body?.reason || loanApplication.reason,
+                updatedAt: new Date(),
+            },
+            select: {
+                id: true,
+                userId: true,
+                status: true,
+                reason: true,
+                employeeName: true,
+                ipAddress: true,
+            },
+        });
+
+        try {
+            const existingJob = await tx.finnauxIntegrationJob.findUnique({
+                where: { applicationId: updatedApp.id },
+                select: { id: true, ipAddress: true },
+            });
+            const finnauxRawRequest = await buildFinnauxJobPayload(
+                updatedApp.userId,
+                updatedApp.id,
+                existingJob?.ipAddress || updatedApp.ipAddress || '',
+                tx
+            );
+            const safeRawRequest = JSON.parse(JSON.stringify(finnauxRawRequest));
+
+            if (existingJob) {
+                await tx.finnauxIntegrationJob.update({
+                    where: { applicationId: updatedApp.id },
+                    data: {
+                        rawRequest: safeRawRequest,
+                        updatedAt: new Date(),
+                    },
+                });
+            } else {
+                await tx.finnauxIntegrationJob.create({
+                    data: {
+                        ipAddress: updatedApp.ipAddress || '',
+                        userId: updatedApp.userId,
+                        applicationId: updatedApp.id,
+                        status: 'PENDING',
+                        rawRequest: safeRawRequest,
+                    },
+                });
+            }
+        } catch (finnauxJobErr) {
+            logger.warn(
+                `[CRM -> LIN] Skipping finnauxIntegrationJob sync for appId=${updatedApp.id}: ${finnauxJobErr?.message || finnauxJobErr}`
+            );
+        }
+
+        return updatedApp;
     });
 
     logger.info(
@@ -1187,6 +1285,290 @@ const updatePendingApplicationStatusFromCrm = asyncHandler(async (req, res) => {
     });
 });
 
+/**
+ * @desc    Create User + KYC (PAN/Aadhaar/Address/Employment/Documents) + LoanApplication
+ *          when a new CRM action item is created with Aadhaar, PAN, Bank Statement & Salary Slip.
+ * @route   POST /api/finnaux/applications/create-from-crm
+ * @access  Private (x-api-key / Authorization: Key)
+ */
+const createApplicationFromCrm = asyncHandler(async (req, res) => {
+    const body = req.body || {};
+    const digits = String(body.mobile_no || body.phone || '').replace(/\D/g, '');
+    if (digits.length < 10) {
+        throw new BadRequestError('Valid 10-digit mobile number is required.');
+    }
+    const last10 = digits.slice(-10);
+    const countryCode = String(body.country_code || '+91').trim() || '+91';
+    const normalizedPhone = `${countryCode.startsWith('+') ? countryCode : `+${countryCode}`}${last10}`;
+
+    const cleanName = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : null;
+    const cleanEmail = typeof body.email === 'string' && body.email.trim() ? body.email.trim().toLowerCase() : null;
+    const parsedDob = parseDobToDate(body.dob);
+    const parsedGender = normalizeGender(body.gender);
+    const cleanProfileType = ['INDIVIDUAL', 'FIRM'].includes(
+        String(body.profile_type || '').trim().toUpperCase()
+    )
+        ? String(body.profile_type).trim().toUpperCase()
+        : (['BUSINESS', 'FIRM'].includes(String(body.loan_type || '').trim().toUpperCase()) ? 'FIRM' : 'INDIVIDUAL');
+
+    const mappedStatus = mapCrmStatusToLoanStatus(body.actual_status || body.status, 'PENDING');
+    const mappedLoanType = mapCrmLoanType(body.loan_type);
+    const parsedLoanAmount = body.loan_amount ? Number(body.loan_amount) : null;
+
+    const cleanPan = body.pan_number ? String(body.pan_number).trim().toUpperCase() : null;
+    const cleanAadhaar = body.aadhaar_number ? String(body.aadhaar_number).replace(/\D/g, '') : null;
+
+    const result = await prisma.$transaction(async (tx) => {
+        // 1. Find existing User by phone, email, PAN, or Aadhaar before creating a new User
+        let user = await tx.user.findFirst({
+            where: {
+                OR: [
+                    { phone: normalizedPhone },
+                    { phone: last10 },
+                    { phone: `91${last10}` },
+                    ...(cleanEmail ? [{ email: cleanEmail }] : []),
+                ],
+            },
+        });
+        if (!user && cleanPan && /^[A-Z0-9]{10}$/.test(cleanPan)) {
+            const panOwner = await tx.panVerification.findUnique({
+                where: { panNumber: cleanPan },
+                include: { user: true },
+            });
+            if (panOwner?.user) user = panOwner.user;
+        }
+        if (!user && cleanAadhaar && /^\d{12}$/.test(cleanAadhaar)) {
+            const aadhaarOwner = await tx.aadhaarVerification.findUnique({
+                where: { aadhaarNumber: cleanAadhaar },
+                include: { user: true },
+            });
+            if (aadhaarOwner?.user) user = aadhaarOwner.user;
+        }
+
+        let emailToUse = cleanEmail;
+        if (emailToUse) {
+            const emailOwner = await tx.user.findUnique({ where: { email: emailToUse }, select: { id: true } });
+            if (emailOwner && (!user || emailOwner.id !== user.id)) {
+                emailToUse = null;
+            }
+        }
+
+        if (!user) {
+            user = await tx.user.create({
+                data: {
+                    phone: normalizedPhone,
+                    phoneVerified: true,
+                    phoneVerifiedAt: new Date(),
+                    ...(cleanName ? { name: cleanName } : {}),
+                    ...(emailToUse ? { email: emailToUse } : {}),
+                    ...(parsedDob ? { dob: parsedDob } : {}),
+                    ...(parsedGender ? { gender: parsedGender } : {}),
+                    ...(cleanProfileType ? { profileType: cleanProfileType } : {}),
+                },
+            });
+        } else {
+            const userUpdates = {};
+            if (!user.name && cleanName) userUpdates.name = cleanName;
+            if (!user.email && emailToUse) userUpdates.email = emailToUse;
+            if (!user.dob && parsedDob) userUpdates.dob = parsedDob;
+            if (!user.gender && parsedGender) userUpdates.gender = parsedGender;
+            if (!user.profileType && cleanProfileType) userUpdates.profileType = cleanProfileType;
+            if (Object.keys(userUpdates).length > 0) {
+                user = await tx.user.update({ where: { id: user.id }, data: userUpdates });
+            }
+        }
+
+        if (cleanPan && /^[A-Z0-9]{10}$/.test(cleanPan)) {
+            const existingPanByNum = await tx.panVerification.findUnique({ where: { panNumber: cleanPan } });
+            if (!existingPanByNum || existingPanByNum.userId === user.id) {
+                const existingUserPan = await tx.panVerification.findUnique({ where: { userId: user.id } });
+                if (existingUserPan) {
+                    await tx.panVerification.update({
+                        where: { userId: user.id },
+                        data: {
+                            panNumber: cleanPan,
+                            verified: existingUserPan.verified || Boolean(body.is_pan_verified),
+                        },
+                    });
+                } else {
+                    await tx.panVerification.create({
+                        data: {
+                            userId: user.id,
+                            panNumber: cleanPan,
+                            verified: Boolean(body.is_pan_verified),
+                            verifiedAt: body.is_pan_verified ? new Date() : null,
+                        },
+                    });
+                }
+            }
+        }
+
+        if (cleanAadhaar && /^\d{12}$/.test(cleanAadhaar)) {
+            const existingAadhaarByNum = await tx.aadhaarVerification.findUnique({ where: { aadhaarNumber: cleanAadhaar } });
+            if (!existingAadhaarByNum || existingAadhaarByNum.userId === user.id) {
+                const existingUserAadhaar = await tx.aadhaarVerification.findUnique({ where: { userId: user.id } });
+                if (existingUserAadhaar) {
+                    await tx.aadhaarVerification.update({
+                        where: { userId: user.id },
+                        data: {
+                            aadhaarNumber: cleanAadhaar,
+                            verified: existingUserAadhaar.verified || Boolean(body.is_aadhaar_verified),
+                        },
+                    });
+                } else {
+                    await tx.aadhaarVerification.create({
+                        data: {
+                            userId: user.id,
+                            aadhaarNumber: cleanAadhaar,
+                            verified: Boolean(body.is_aadhaar_verified),
+                            verifiedAt: body.is_aadhaar_verified ? new Date() : null,
+                        },
+                    });
+                }
+            }
+        }
+
+        const currentAddr = [body.address_line1, body.address_line2, body.city, body.state, body.postal_code]
+            .filter(Boolean)
+            .join(', ') || null;
+        if (currentAddr || body.city || body.state || body.postal_code) {
+            await tx.addressDetail.upsert({
+                where: { userId: user.id },
+                create: {
+                    userId: user.id,
+                    currentAddress: currentAddr,
+                    permanentAddress: body.address_line1 || currentAddr,
+                    city: body.city || null,
+                    state: body.state || null,
+                    postalCode: body.postal_code ? String(body.postal_code) : null,
+                },
+                update: {
+                    ...(currentAddr ? { currentAddress: currentAddr } : {}),
+                    ...(body.address_line1 ? { permanentAddress: body.address_line1 } : {}),
+                    ...(body.city ? { city: body.city } : {}),
+                    ...(body.state ? { state: body.state } : {}),
+                    ...(body.postal_code ? { postalCode: String(body.postal_code) } : {}),
+                },
+            });
+        }
+
+        let employment = await tx.employmentDetail.findUnique({ where: { userId: user.id } });
+        const empTypeRaw = String(body.employment_type || '').trim().toUpperCase();
+        const validEmpType = ['SALARIED', 'SELF_EMPLOYED', 'STUDENT', 'UNEMPLOYED', 'OTHER'].includes(empTypeRaw)
+            ? empTypeRaw
+            : (employment?.employmentType || 'SALARIED');
+        const monthlyIncomeNum = body.monthly_income ? Number(body.monthly_income) : null;
+        if (body.employment_type || body.company_address || (monthlyIncomeNum && !isNaN(monthlyIncomeNum))) {
+            employment = await tx.employmentDetail.upsert({
+                where: { userId: user.id },
+                create: {
+                    userId: user.id,
+                    employmentType: validEmpType,
+                    companyAddress: body.company_address || null,
+                    monthlyIncome: monthlyIncomeNum && !isNaN(monthlyIncomeNum) ? monthlyIncomeNum : null,
+                },
+                update: {
+                    employmentType: validEmpType,
+                    ...(body.company_address ? { companyAddress: body.company_address } : {}),
+                    ...(monthlyIncomeNum && !isNaN(monthlyIncomeNum) ? { monthlyIncome: monthlyIncomeNum } : {}),
+                },
+            });
+        }
+
+        const docsList = Array.isArray(body.documents) ? body.documents : [];
+        const docIdsByType = {};
+        for (const doc of docsList) {
+            const docType = mapCrmDocType(doc?.document_name || doc?.docType);
+            const rawFileUrl = doc?.link || doc?.fileUrl || doc?.document || null;
+            const fileUrl = resolveCrmDocumentUrl(rawFileUrl);
+            if (!docType || !fileUrl) continue;
+
+            let docRecord = await tx.userDocument.findFirst({
+                where: { userId: user.id, docType, fileUrl },
+                select: { id: true },
+            });
+            if (!docRecord) {
+                docRecord = await tx.userDocument.create({
+                    data: {
+                        userId: user.id,
+                        docType,
+                        fileName: doc?.file_name || `${docType}.pdf`,
+                        filePath: doc?.document || rawFileUrl || fileUrl,
+                        fileUrl,
+                        mimeType: doc?.mime_type || 'application/octet-stream',
+                        size: 0,
+                        status: 'SUBMITTED',
+                    },
+                    select: { id: true },
+                });
+            }
+            if (docType === 'AADHAAR' && !docIdsByType.aadharDocumentId) docIdsByType.aadharDocumentId = docRecord.id;
+            if (docType === 'PAN' && !docIdsByType.panDocumentId) docIdsByType.panDocumentId = docRecord.id;
+            if (docType === 'PAY_SLIP' && !docIdsByType.salarySlipDocumentId) docIdsByType.salarySlipDocumentId = docRecord.id;
+            if (docType === 'BANK_STATEMENT' && !docIdsByType.bankStatementDocumentId) docIdsByType.bankStatementDocumentId = docRecord.id;
+        }
+
+        const priorLoan = await tx.loanApplication.findFirst({
+            where: { userId: user.id, status: { in: RELOAN_PRIOR_STATUSES } },
+            select: { id: true },
+        });
+
+        const application = await tx.loanApplication.create({
+            data: {
+                userId: user.id,
+                employmentDetailId: employment?.id || null,
+                loanType: mappedLoanType,
+                loanAmount: parsedLoanAmount && !isNaN(parsedLoanAmount) ? parsedLoanAmount : null,
+                otpVerified: true,
+                status: mappedStatus,
+                reason: body.reason || body.cancellation_dead_reason || null,
+                employeeName: body.employee_name || null,
+                ipAddress: body.ip_address || null,
+                reloan: priorLoan ? 1 : 0,
+                attributionSource: body.source || 'CRM',
+                bumchumSyncedAt: new Date(),
+            },
+        });
+
+        try {
+            const finnauxRawRequest = await buildFinnauxJobPayload(
+                user.id,
+                application.id,
+                body.ip_address || '',
+                tx
+            );
+            await tx.finnauxIntegrationJob.create({
+                data: {
+                    ipAddress: body.ip_address || '',
+                    userId: user.id,
+                    applicationId: application.id,
+                    status: 'PENDING',
+                    ...docIdsByType,
+                    rawRequest: JSON.parse(JSON.stringify(finnauxRawRequest)),
+                },
+            });
+        } catch (finnauxJobErr) {
+            logger.warn(
+                `[CRM -> LIN] Skipping finnauxIntegrationJob creation for appId=${application.id}: ${finnauxJobErr?.message || finnauxJobErr}`
+            );
+        }
+
+        return { userId: user.id, applicationId: application.id, status: application.status };
+    }, {
+        maxWait: 10000,
+        timeout: 30000,
+    });
+
+    logger.info(`[CRM -> LIN] Created LoanApplication appId=${result.applicationId}, userId=${result.userId}, status=${result.status}`);
+
+    return res.status(201).json({
+        success: true,
+        applicationId: result.applicationId,
+        userId: result.userId,
+        status: result.status,
+    });
+});
+
 module.exports = {
     triggerFinnauxIntegration,
     getFinnauxRawPayloads,
@@ -1197,6 +1579,7 @@ module.exports = {
     getFinnauxLoanDetails,
     getFinnauxLoanDetailById,
     getBatchApplicationsWithoutDocuments,
-    updatePendingApplicationStatusFromCrm
+    updatePendingApplicationStatusFromCrm,
+    createApplicationFromCrm
 };
 

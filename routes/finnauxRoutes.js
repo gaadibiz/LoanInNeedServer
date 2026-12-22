@@ -17,6 +17,9 @@ router.put('/applications/update-status/:id', verifyApiKey, finnauxController.up
 // Update PENDING loan application status when changed in CRM (landmark_erp_api)
 router.put('/applications/crm-status/:id', verifyFinnauxWebhookAuth, finnauxController.updatePendingApplicationStatusFromCrm);
 
+// Create new User + KYC + Documents + LoanApplication when a new CRM action item is created with all 4 docs
+router.post('/applications/create-from-crm', verifyFinnauxWebhookAuth, finnauxController.createApplicationFromCrm);
+
 // Real-time outbound webhook from Finnaux (19-field Loan Closer / Write-Off / Settlement / Live updates)
 router.post('/webhook/loan-update', verifyFinnauxWebhookAuth, finnauxController.handleFinnauxLoanWebhook);
 router.put('/webhook/loan-update', verifyFinnauxWebhookAuth, finnauxController.handleFinnauxLoanWebhook);
