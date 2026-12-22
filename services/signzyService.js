@@ -107,19 +107,19 @@ class SignZyService {
         return this.client.post(SERVICE_URLS.getEAadhaar, data)
       },
       'SignZy Digilocker Get e-Aadhaar',
-      { errorFilter: ignoreClient4xxError }
+      { errorFilter: ignoreClient4xxError, timeout: 60000 }
     );
 
     this.digilockerGetDetailsBreaker = createCircuitBreaker(
       (data) => this.client.post(SERVICE_URLS.getDigilockerDetails, data),
       'SignZy Digilocker Get Details',
-      { errorFilter: ignoreClient4xxError }
+      { errorFilter: ignoreClient4xxError, timeout: 60000 }
     );
 
     this.digilockerGetFilesBreaker = createCircuitBreaker(
       (data) => this.client.post(SERVICE_URLS.getDigilockerFiles, data),
       'SignZy Digilocker Get Files',
-      { errorFilter: ignoreClient4xxError }
+      { errorFilter: ignoreClient4xxError, timeout: 60000 }
     );
 
     this.phonePrefillBreaker = createCircuitBreaker(

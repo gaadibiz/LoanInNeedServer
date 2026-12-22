@@ -180,4 +180,47 @@ describe('DigiLocker PAN Fetch, OCR & Verification Tests', () => {
         expect(result.saved).toBe(true);
         expect(UserModel.updateUser).not.toHaveBeenCalled();
     });
+
+    test('saveVerifiedDigilockerPan still saves PAN and user profile if getDigilockerFiles times out', async () => {
+        UserModel.findUserById.mockResolvedValue({
+            id: 71077,
+            digilockerRequestId: '6b2a16ec93de00c83f2360b4'
+        });
+
+        signzyService.getDigilockerDetails.mockResolvedValue({
+            userDetails: { name: 'Monika', dob: '19/06/2001', gender: 'F' },
+            files: [{ doctype: 'PANCR', issuerid: 'in.gov.pan', id: 'in.gov.pan-PANCR-GCOPM0861B' }]
+        });
+
+        signzyService.getDigilockerFiles.mockRejectedValue(new Error('Unable to fetch DigiLocker files at this time'));
+
+        PanModel.findByPanNumber.mockResolvedValue(null);
+        PanModel.findByUserId.mockResolvedValue(null);
+        PanModel.createPanRecord.mockResolvedValue({ id: 11, panNumber: 'GCOPM0861B', verified: true });
+
+        const result = await panService.saveVerifiedDigilockerPan(71077, null, 'xxxxxxxx9394');
+
+        expect(result).toEqual(
+            expect.objectContaining({
+                saved: true,
+                panNumber: 'GCOPM0861B',
+                verified: true,
+                documentSaved: false
+            })
+        );
+        expect(PanModel.createPanRecord).toHaveBeenCalledWith(
+            71077,
+            expect.objectContaining({
+                panNumber: 'GCOPM0861B',
+                verified: true,
+                aadhaar_linked: true,
+                masked_aadhaar: 'xxxxxxxx9394'
+            })
+        );
+        expect(UserModel.updateUser).toHaveBeenCalledWith(71077, {
+            name: 'Monika',
+            dob: new Date('2001-06-19T00:00:00.000Z'),
+            gender: 'FEMALE'
+        });
+    });
 });

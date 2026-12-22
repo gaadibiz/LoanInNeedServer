@@ -137,32 +137,37 @@ class PanService {
       return { saved: false, reason: 'PAN_NOT_LINKED' };
     }
 
-    // 2. Digilocker 2.0 Get Files
-    const filesResult = await signzyService.getDigilockerFiles(requestId, [panFile.id]);
-    const fetchedFiles = Array.isArray(filesResult?.files) ? filesResult.files : [];
-    const panEntry = fetchedFiles.find((f) => f?.id === panFile.id) || fetchedFiles[0];
-
-    const pdfUrl = panEntry?.file?.pdf || null;
-    const xmlUrl = panEntry?.file?.xml || null;
-
+    // 2. Digilocker 2.0 Get Files (best-effort: PAN number is already in panFile.id,
+    // so a timeout/failure fetching PDF/XML must not block saving PanVerification)
     let pdfBuffer = null;
-    if (pdfUrl) {
-      try {
-        const pdfResp = await axios.get(pdfUrl, { responseType: 'arraybuffer', timeout: 30000 });
-        pdfBuffer = Buffer.from(pdfResp.data);
-      } catch (err) {
-        logger.warn(`[DIGILOCKER PAN] Failed to download PAN PDF for user ${parsedUserId}: ${err.message}`);
-      }
-    }
-
     let xmlText = null;
-    if (xmlUrl) {
-      try {
-        const xmlResp = await axios.get(xmlUrl, { responseType: 'text', timeout: 30000 });
-        xmlText = typeof xmlResp.data === 'string' ? xmlResp.data : JSON.stringify(xmlResp.data);
-      } catch (err) {
-        logger.warn(`[DIGILOCKER PAN] Failed to download PAN XML for user ${parsedUserId}: ${err.message}`);
+    try {
+      const filesResult = await signzyService.getDigilockerFiles(requestId, [panFile.id]);
+      const fetchedFiles = Array.isArray(filesResult?.files) ? filesResult.files : [];
+      const panEntry = fetchedFiles.find((f) => f?.id === panFile.id) || fetchedFiles[0];
+
+      const pdfUrl = panEntry?.file?.pdf || null;
+      const xmlUrl = panEntry?.file?.xml || null;
+
+      if (pdfUrl) {
+        try {
+          const pdfResp = await axios.get(pdfUrl, { responseType: 'arraybuffer', timeout: 30000 });
+          pdfBuffer = Buffer.from(pdfResp.data);
+        } catch (err) {
+          logger.warn(`[DIGILOCKER PAN] Failed to download PAN PDF for user ${parsedUserId}: ${err.message}`);
+        }
       }
+
+      if (xmlUrl) {
+        try {
+          const xmlResp = await axios.get(xmlUrl, { responseType: 'text', timeout: 30000 });
+          xmlText = typeof xmlResp.data === 'string' ? xmlResp.data : JSON.stringify(xmlResp.data);
+        } catch (err) {
+          logger.warn(`[DIGILOCKER PAN] Failed to download PAN XML for user ${parsedUserId}: ${err.message}`);
+        }
+      }
+    } catch (filesErr) {
+      logger.warn(`[DIGILOCKER PAN] getDigilockerFiles failed for user ${parsedUserId} (continuing with panFile.id): ${filesErr.message}`);
     }
 
     // 3. Save document as DIGILOCKER_PAN in UserDocument
