@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const loanController = require('../controllers/loanController');
+const finnauxController = require('../controllers/finnauxController');
 const { protect } = require('../middleware/authMiddleware');
 const attributionMiddleware = require('../middleware/attributionMiddleware');
 const { verifyApiKey } = require('../middleware/apiKeyAuth');
@@ -14,6 +15,9 @@ router.post('/apply', protect, attributionMiddleware,
 
 // PDF Download (User Auth)
 router.get('/:applicationId/pdf', protect, loanController.downloadApplicationPdf);
+
+// Manual single-application sync from Finnaux -> LoanInNeedServer -> Bumchum (Customer JWT)
+router.post('/:applicationId/sync', protect, finnauxController.syncCustomerApplicationFromFinnaux);
 
 // Public Endpoints
 router.post('/check-eligibility',protect, loanController.checkEligibility);

@@ -880,6 +880,47 @@ const syncFinnauxLoans = asyncHandler(async (req, res) => {
 });
 
 /**
+ * @desc    Sync a specific customer application from Finnaux -> LoanInNeedServer -> Bumchum
+ * @route   POST /api/loans/:applicationId/sync
+ * @access  Private (Customer JWT)
+ */
+const syncCustomerApplicationFromFinnaux = asyncHandler(async (req, res) => {
+    const applicationId = parseInt(req.params?.applicationId, 10);
+    if (!applicationId || isNaN(applicationId)) {
+        throw new BadRequestError(`Invalid applicationId: ${req.params?.applicationId}`);
+    }
+
+    const userId = req.user?.id;
+    const application = await prisma.loanApplication.findFirst({
+        where: { id: applicationId, userId },
+        select: { id: true, status: true },
+    });
+
+    if (!application) {
+        throw new NotFoundError(`Loan application ${applicationId} not found for this user.`);
+    }
+
+    const summary = await syncAllFinnauxLoans({
+        crmLoanId: String(application.id),
+        loanTypes: ['Active', 'Closed'],
+        pushToCrm: true,
+        onlyIfChanged: false,
+    });
+
+    const updatedApplication = await prisma.loanApplication.findUnique({
+        where: { id: application.id },
+        include: { finnauxLoanDetail: true },
+    });
+
+    return res.status(200).json({
+        success: true,
+        message: 'Application synced successfully.',
+        summary,
+        data: updatedApplication,
+    });
+});
+
+/**
  * @desc    Fetch persisted FinnauxLoanDetail records from LoanInNeedServer DB.
  * @route   GET /api/finnaux/loans/details
  * @access  Private (API Key)
@@ -1576,6 +1617,7 @@ module.exports = {
     getFinnauxUserDocuments,
     handleFinnauxLoanWebhook,
     syncFinnauxLoans,
+    syncCustomerApplicationFromFinnaux,
     getFinnauxLoanDetails,
     getFinnauxLoanDetailById,
     getBatchApplicationsWithoutDocuments,
