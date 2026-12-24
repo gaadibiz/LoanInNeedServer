@@ -115,11 +115,32 @@ class PanService {
       throw new BadRequestError('Valid userId is required for DigiLocker PAN sync');
     }
 
+    const persistPanDigilocker = async (panDigilockerData) => {
+      try {
+        await UserModel.updateUser(parsedUserId, {
+          panDigilocker: panDigilockerData,
+        });
+      } catch (userPanErr) {
+        logger.warn(`[DIGILOCKER PAN] Failed to save User.panDigilocker for user ${parsedUserId}: ${userPanErr.message}`);
+      }
+    };
+
+    const failWithReason = async (reason, extra = {}) => {
+      await persistPanDigilocker({
+        saved: false,
+        verified: false,
+        panNumber: null,
+        documentSaved: false,
+        reason,
+      });
+      return { saved: false, reason, ...extra };
+    };
+
     const user = await UserModel.findUserById(parsedUserId);
     const requestId = requestIdOverride || user?.digilockerRequestId;
     if (!requestId) {
       logger.warn(`[DIGILOCKER PAN] Missing requestId for user ${parsedUserId}`);
-      return { saved: false, reason: 'MISSING_REQUEST_ID' };
+      return failWithReason('MISSING_REQUEST_ID');
     }
 
     // 1. Digilocker 2.0 Get Details
@@ -134,7 +155,7 @@ class PanService {
 
     if (!panFile || !panFile.id) {
       logger.warn(`[DIGILOCKER PAN] PANCR document not linked in DigiLocker for user ${parsedUserId}, requestId=${requestId}`);
-      return { saved: false, reason: 'PAN_NOT_LINKED' };
+      return failWithReason('PAN_NOT_LINKED');
     }
 
     // 2. Extract PAN number immediately from DigiLocker panFile.id (in.gov.pan-PANCR-XXXXXXXXXX)
@@ -142,13 +163,13 @@ class PanService {
     const cleanPan = ocrService.sanitizePan(String(panFile.id).split('-').pop());
     if (!cleanPan) {
       logger.warn(`[DIGILOCKER PAN] Could not extract valid PAN number from panFile.id=${panFile.id} for user ${parsedUserId}`);
-      return { saved: false, reason: 'PAN_EXTRACTION_FAILED', documentSaved: false };
+      return failWithReason('PAN_EXTRACTION_FAILED', { documentSaved: false });
     }
 
     const existingByPan = await PanModel.findByPanNumber(cleanPan);
     if (existingByPan && existingByPan.userId !== parsedUserId) {
       logger.warn(`[DIGILOCKER PAN] PAN ${cleanPan} already registered to user ${existingByPan.userId}, skipping for user ${parsedUserId}`);
-      return { saved: false, reason: 'PAN_ALREADY_REGISTERED', documentSaved: false };
+      return failWithReason('PAN_ALREADY_REGISTERED', { documentSaved: false });
     }
 
     const existingUserPan = await PanModel.findByUserId(parsedUserId);
@@ -178,88 +199,111 @@ class PanService {
     }
     logger.info(`[DIGILOCKER PAN] ✅ Saved & verified PAN ${cleanPan} for user ${parsedUserId} from panFile.id`);
 
-    // 3. Digilocker 2.0 Get Files (best-effort: PDF document & XML user profile)
-    let pdfBuffer = null;
-    let xmlText = null;
-    try {
-      const filesResult = await signzyService.getDigilockerFiles(requestId, [panFile.id]);
-      const fetchedFiles = Array.isArray(filesResult?.files) ? filesResult.files : [];
-      const panEntry = fetchedFiles.find((f) => f?.id === panFile.id) || fetchedFiles[0];
-
-      const pdfUrl = panEntry?.file?.pdf || null;
-      const xmlUrl = panEntry?.file?.xml || null;
-
-      if (pdfUrl) {
-        try {
-          const pdfResp = await axios.get(pdfUrl, { responseType: 'arraybuffer', timeout: 30000 });
-          pdfBuffer = Buffer.from(pdfResp.data);
-        } catch (err) {
-          logger.warn(`[DIGILOCKER PAN] Failed to download PAN PDF for user ${parsedUserId}: ${err.message}`);
-        }
-      }
-
-      if (xmlUrl) {
-        try {
-          const xmlResp = await axios.get(xmlUrl, { responseType: 'text', timeout: 30000 });
-          xmlText = typeof xmlResp.data === 'string' ? xmlResp.data : JSON.stringify(xmlResp.data);
-        } catch (err) {
-          logger.warn(`[DIGILOCKER PAN] Failed to download PAN XML for user ${parsedUserId}: ${err.message}`);
-        }
-      }
-    } catch (filesErr) {
-      logger.warn(`[DIGILOCKER PAN] getDigilockerFiles failed for user ${parsedUserId} (PAN already saved): ${filesErr.message}`);
-    }
-
-    // 4. Save document as DIGILOCKER_PAN in UserDocument
-    if (pdfBuffer) {
-      try {
-        const existingDoc = await prisma.userDocument.findFirst({
-          where: {
-            userId: parsedUserId,
-            docType: 'DIGILOCKER_PAN',
-            fileName: 'DIGILOCKER_PAN.pdf',
-          },
-        });
-        if (!existingDoc) {
-          await documentService.uploadDocument(
-            parsedUserId,
-            {
-              buffer: pdfBuffer,
-              originalname: 'DIGILOCKER_PAN.pdf',
-              mimetype: 'application/pdf',
-              size: pdfBuffer.length,
-            },
-            'DIGILOCKER_PAN',
-            prisma,
-          );
-          logger.info(`[DIGILOCKER PAN] Uploaded DIGILOCKER_PAN document for user ${parsedUserId}`);
-        }
-      } catch (docErr) {
-        logger.error(`[DIGILOCKER PAN] Error saving DIGILOCKER_PAN document for user ${parsedUserId}: ${docErr.message}`);
-      }
-    }
-
-    const xmlProfile = extractProfileFromPanXml(xmlText);
-    const verifiedUserProfile = extractVerifiedUserProfile({
-      name: xmlProfile.name || details?.userDetails?.name,
-      dob: xmlProfile.dob || details?.userDetails?.dob,
-      gender: xmlProfile.gender || details?.userDetails?.gender,
+    await persistPanDigilocker({
+      saved: true,
+      verified: true,
+      panNumber: cleanPan,
+      documentSaved: false,
+      reason: null,
     });
-    if (verifiedUserProfile) {
+
+    // 3. Digilocker 2.0 Get Files (best-effort: PDF document & XML user profile) in background
+    (async () => {
       try {
-        await UserModel.updateUser(parsedUserId, verifiedUserProfile);
-        logger.info(`[DIGILOCKER PAN] Updated user ${parsedUserId} profile (name, dob, gender) from DigiLocker`);
-      } catch (userUpdateErr) {
-        logger.warn(`[DIGILOCKER PAN] Failed to update user ${parsedUserId} profile: ${userUpdateErr.message}`);
+        let pdfBuffer = null;
+        let xmlText = null;
+        try {
+          const filesResult = await signzyService.getDigilockerFiles(requestId, [panFile.id]);
+          const fetchedFiles = Array.isArray(filesResult?.files) ? filesResult.files : [];
+          const panEntry = fetchedFiles.find((f) => f?.id === panFile.id) || fetchedFiles[0];
+
+          const pdfUrl = panEntry?.file?.pdf || null;
+          const xmlUrl = panEntry?.file?.xml || null;
+
+          if (pdfUrl) {
+            try {
+              const pdfResp = await axios.get(pdfUrl, { responseType: 'arraybuffer', timeout: 30000 });
+              pdfBuffer = Buffer.from(pdfResp.data);
+            } catch (err) {
+              logger.warn(`[DIGILOCKER PAN] Failed to download PAN PDF for user ${parsedUserId}: ${err.message}`);
+            }
+          }
+
+          if (xmlUrl) {
+            try {
+              const xmlResp = await axios.get(xmlUrl, { responseType: 'text', timeout: 30000 });
+              xmlText = typeof xmlResp.data === 'string' ? xmlResp.data : JSON.stringify(xmlResp.data);
+            } catch (err) {
+              logger.warn(`[DIGILOCKER PAN] Failed to download PAN XML for user ${parsedUserId}: ${err.message}`);
+            }
+          }
+        } catch (filesErr) {
+          logger.warn(`[DIGILOCKER PAN] getDigilockerFiles failed for user ${parsedUserId} (PAN already saved): ${filesErr.message}`);
+        }
+
+        // 4. Save document as DIGILOCKER_PAN in UserDocument
+        if (pdfBuffer) {
+          try {
+            const existingDoc = await prisma.userDocument.findFirst({
+              where: {
+                userId: parsedUserId,
+                docType: 'DIGILOCKER_PAN',
+                fileName: 'DIGILOCKER_PAN.pdf',
+              },
+            });
+            if (!existingDoc) {
+              await documentService.uploadDocument(
+                parsedUserId,
+                {
+                  buffer: pdfBuffer,
+                  originalname: 'DIGILOCKER_PAN.pdf',
+                  mimetype: 'application/pdf',
+                  size: pdfBuffer.length,
+                },
+                'DIGILOCKER_PAN',
+                prisma,
+              );
+              logger.info(`[DIGILOCKER PAN] Uploaded DIGILOCKER_PAN document for user ${parsedUserId}`);
+            }
+            await UserModel.updateUser(parsedUserId, {
+              panDigilocker: {
+                saved: true,
+                verified: true,
+                panNumber: cleanPan,
+                documentSaved: true,
+                reason: null,
+              },
+            });
+          } catch (docErr) {
+            logger.error(`[DIGILOCKER PAN] Error saving DIGILOCKER_PAN document for user ${parsedUserId}: ${docErr.message}`);
+          }
+        }
+
+        const xmlProfile = extractProfileFromPanXml(xmlText);
+        const verifiedUserProfile = extractVerifiedUserProfile({
+          name: xmlProfile.name || details?.userDetails?.name,
+          dob: xmlProfile.dob || details?.userDetails?.dob,
+          gender: xmlProfile.gender || details?.userDetails?.gender,
+        });
+        if (verifiedUserProfile) {
+          try {
+            await UserModel.updateUser(parsedUserId, verifiedUserProfile);
+            logger.info(`[DIGILOCKER PAN] Updated user ${parsedUserId} profile (name, dob, gender) from DigiLocker`);
+          } catch (userUpdateErr) {
+            logger.warn(`[DIGILOCKER PAN] Failed to update user ${parsedUserId} profile: ${userUpdateErr.message}`);
+          }
+        }
+      } catch (bgErr) {
+        logger.warn(`[DIGILOCKER PAN] Background file/profile sync failed for user ${parsedUserId}: ${bgErr.message}`);
       }
-    }
+    })();
 
     return {
       saved: true,
       userId: parsedUserId,
       panNumber: cleanPan,
       verified: true,
-      documentSaved: Boolean(pdfBuffer),
+      documentSaved: false,
     };
   }
 }
