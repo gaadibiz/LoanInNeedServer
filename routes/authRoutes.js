@@ -14,13 +14,13 @@ const { otpVerifyLimiter, publicSignupLimiter } = require('../middleware/authRat
 // Phone OTP routes
 router.post('/phone/request-otp',
     botProtection,
-    phoneOtpRateLimiter,
+    // phoneOtpRateLimiter,
     withConcurrencyLimit('OTP', 25, 'High traffic volume. Please wait 10 seconds before requesting an OTP.'),
     authController.requestPhoneOtp
 );
 router.post('/phone/verify-otp',
     botProtection,
-    otpVerifyLimiter,
+    // otpVerifyLimiter,
     withConcurrencyLimit('OTP', 25, 'High traffic volume. Please wait 10 seconds before verifying your OTP.'),
     attributionMiddleware,
     authController.verifyPhoneOtp
