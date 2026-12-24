@@ -32,6 +32,7 @@ model User {
   profileType            ProfileType?
   digilockerRequestId    String?                 @unique
   digilockerStatus       DigilockerStatus?
+  panDigilocker          Json?
   aadhaarVerification    AadhaarVerification?
   address                AddressDetail?
   attributionLogs        AttributionLog[]

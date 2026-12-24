@@ -246,6 +246,7 @@ async function getCompleteProfile(userId) {
   const completeProfile = {
     ...userWithoutPassword,
     professionalEmail: user.professionalEmail || null,
+    panDigilocker: user.panDigilocker ?? null,
     latestLocation,
     internalIssue: internalIssue,
     kycStatus,

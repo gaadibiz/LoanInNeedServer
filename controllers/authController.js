@@ -512,6 +512,16 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
   });
 
   (async () => {
+    if (req.body.status === 'success') {
+      try {
+        await UserModel.updateUser(Number(userId), {
+          panDigilocker: panData,
+        });
+      } catch (userPanErr) {
+        logger.warn(`[DIGILOCKER PAN] Failed to save User.panDigilocker for User ${userId}: ${userPanErr.message}`);
+      }
+    }
+
     if (panResult?.saved && result?.maskedAadharNumber) {
       try {
         const PanModel = require('../models/panModel');
