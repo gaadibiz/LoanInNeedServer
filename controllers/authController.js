@@ -513,7 +513,7 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
   });
 
   (async () => {
-    if (req.body.status === 'success') {
+    if (req.body.status === 'success' && !panResult) {
       try {
         await UserModel.updateUser(Number(userId), {
           panDigilocker: panData,

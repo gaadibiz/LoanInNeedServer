@@ -1,4 +1,5 @@
 const prisma = require('../utils/prismaClient');
+const { Prisma } = require('@prisma/client');
 const AadhaarModel = require('../models/aadhaarModel');
 const AddressModel = require('../models/adressModel');
 const UserModel = require('../models/userModel');
@@ -168,6 +169,7 @@ class AadhaarService {
     await UserModel.updateUser(userId, {
       digilockerRequestId: digilockerDetails.requestId,
       digilockerStatus: 'URL_CREATED',
+      panDigilocker: Prisma.DbNull,
     });
 
     let aadhaarDetails = await AadhaarModel.findByUserId(userId);
