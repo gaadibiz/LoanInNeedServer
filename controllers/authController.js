@@ -15,6 +15,7 @@ const userServices = require('../services/userServices');
 const documentService = require('../services/documentService');
 const axios = require('axios');
 const { assertSafePublicUrl } = require('../utils/safeUrl');
+const UserModel = require('../models/userModel');
 
 require('dotenv').config()
 // Request OTP
