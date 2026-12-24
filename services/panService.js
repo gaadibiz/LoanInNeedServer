@@ -137,8 +137,48 @@ class PanService {
       return { saved: false, reason: 'PAN_NOT_LINKED' };
     }
 
-    // 2. Digilocker 2.0 Get Files (best-effort: PAN number is already in panFile.id,
-    // so a timeout/failure fetching PDF/XML must not block saving PanVerification)
+    // 2. Extract PAN number immediately from DigiLocker panFile.id (in.gov.pan-PANCR-XXXXXXXXXX)
+    //    and save & verify PanVerification right away before fetching PDF/XML files.
+    const cleanPan = ocrService.sanitizePan(String(panFile.id).split('-').pop());
+    if (!cleanPan) {
+      logger.warn(`[DIGILOCKER PAN] Could not extract valid PAN number from panFile.id=${panFile.id} for user ${parsedUserId}`);
+      return { saved: false, reason: 'PAN_EXTRACTION_FAILED', documentSaved: false };
+    }
+
+    const existingByPan = await PanModel.findByPanNumber(cleanPan);
+    if (existingByPan && existingByPan.userId !== parsedUserId) {
+      logger.warn(`[DIGILOCKER PAN] PAN ${cleanPan} already registered to user ${existingByPan.userId}, skipping for user ${parsedUserId}`);
+      return { saved: false, reason: 'PAN_ALREADY_REGISTERED', documentSaved: false };
+    }
+
+    const existingUserPan = await PanModel.findByUserId(parsedUserId);
+    let resolvedMaskedAadhaar = maskedAadhaarOverride || existingUserPan?.masked_aadhaar || null;
+    if (!resolvedMaskedAadhaar) {
+      try {
+        const aadhaarRecord = await AadhaarModel.findByUserId(parsedUserId);
+        resolvedMaskedAadhaar = aadhaarRecord?.maskedAadharNumber || null;
+      } catch (err) {
+        logger.warn(`[DIGILOCKER PAN] Could not fetch Aadhaar record for masked_aadhaar: ${err.message}`);
+      }
+    }
+
+    const panPayload = {
+      panNumber: cleanPan,
+      verified: true,
+      verifiedAt: new Date(),
+      ...(resolvedMaskedAadhaar
+        ? { aadhaar_linked: true, masked_aadhaar: resolvedMaskedAadhaar }
+        : {}),
+    };
+
+    if (existingUserPan) {
+      await PanModel.updatePanRecord(parsedUserId, panPayload);
+    } else {
+      await PanModel.createPanRecord(parsedUserId, panPayload);
+    }
+    logger.info(`[DIGILOCKER PAN] ✅ Saved & verified PAN ${cleanPan} for user ${parsedUserId} from panFile.id`);
+
+    // 3. Digilocker 2.0 Get Files (best-effort: PDF document & XML user profile)
     let pdfBuffer = null;
     let xmlText = null;
     try {
@@ -167,10 +207,10 @@ class PanService {
         }
       }
     } catch (filesErr) {
-      logger.warn(`[DIGILOCKER PAN] getDigilockerFiles failed for user ${parsedUserId} (continuing with panFile.id): ${filesErr.message}`);
+      logger.warn(`[DIGILOCKER PAN] getDigilockerFiles failed for user ${parsedUserId} (PAN already saved): ${filesErr.message}`);
     }
 
-    // 3. Save document as DIGILOCKER_PAN in UserDocument
+    // 4. Save document as DIGILOCKER_PAN in UserDocument
     if (pdfBuffer) {
       try {
         const existingDoc = await prisma.userDocument.findFirst({
@@ -199,47 +239,6 @@ class PanService {
       }
     }
 
-    // 4. Extract PAN number directly from DigiLocker panFile.id (in.gov.pan-PANCR-XXXXXXXXXX)
-    const cleanPan = ocrService.sanitizePan(String(panFile.id).split('-').pop());
-
-    if (!cleanPan) {
-      logger.warn(`[DIGILOCKER PAN] Could not extract valid PAN number from panFile.id=${panFile.id} for user ${parsedUserId}`);
-      return { saved: false, reason: 'PAN_EXTRACTION_FAILED', documentSaved: Boolean(pdfBuffer) };
-    }
-
-    // 5. Save & mark PanVerification as verified
-    const existingByPan = await PanModel.findByPanNumber(cleanPan);
-    if (existingByPan && existingByPan.userId !== parsedUserId) {
-      logger.warn(`[DIGILOCKER PAN] PAN ${cleanPan} already registered to user ${existingByPan.userId}, skipping for user ${parsedUserId}`);
-      return { saved: false, reason: 'PAN_ALREADY_REGISTERED', documentSaved: Boolean(pdfBuffer) };
-    }
-
-    const existingUserPan = await PanModel.findByUserId(parsedUserId);
-    let resolvedMaskedAadhaar = maskedAadhaarOverride || existingUserPan?.masked_aadhaar || null;
-    if (!resolvedMaskedAadhaar) {
-      try {
-        const aadhaarRecord = await AadhaarModel.findByUserId(parsedUserId);
-        resolvedMaskedAadhaar = aadhaarRecord?.maskedAadharNumber || null;
-      } catch (err) {
-        logger.warn(`[DIGILOCKER PAN] Could not fetch Aadhaar record for masked_aadhaar: ${err.message}`);
-      }
-    }
-
-    const panPayload = {
-      panNumber: cleanPan,
-      verified: true,
-      verifiedAt: new Date(),
-      ...(resolvedMaskedAadhaar
-        ? { aadhaar_linked: true, masked_aadhaar: resolvedMaskedAadhaar }
-        : {}),
-    };
-
-    if (existingUserPan) {
-      await PanModel.updatePanRecord(parsedUserId, panPayload);
-    } else {
-      await PanModel.createPanRecord(parsedUserId, panPayload);
-    }
-
     const xmlProfile = extractProfileFromPanXml(xmlText);
     const verifiedUserProfile = extractVerifiedUserProfile({
       name: xmlProfile.name || details?.userDetails?.name,
@@ -254,8 +253,6 @@ class PanService {
         logger.warn(`[DIGILOCKER PAN] Failed to update user ${parsedUserId} profile: ${userUpdateErr.message}`);
       }
     }
-
-    logger.info(`[DIGILOCKER PAN] ✅ Saved & verified PAN ${cleanPan} for user ${parsedUserId}`);
 
     return {
       saved: true,

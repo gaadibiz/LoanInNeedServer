@@ -475,6 +475,7 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
   );
 
   let panResult = null;
+  let panErrorReason = null;
   if (req.body.status === 'success') {
     try {
       panResult = await panService.saveVerifiedDigilockerPan(
@@ -483,19 +484,29 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
         result?.maskedAadharNumber || null
       );
     } catch (panError) {
+      panErrorReason = panError?.message || 'DIGILOCKER_PAN_FAILED';
       logger.error(`[DIGILOCKER PAN] Failed to save DigiLocker PAN for User ${userId}: ${panError.message}`);
     }
   }
 
   // SECURITY: this route is unauthenticated and keyed by a guessable user id,
   // so never return the fetched e-Aadhaar payload (name, DOB, address, photo).
+  const panData = {
+    saved: Boolean(panResult?.saved),
+    verified: Boolean(panResult?.verified),
+    panNumber: panResult?.panNumber || null,
+    documentSaved: Boolean(panResult?.documentSaved),
+    reason: panResult?.reason || panErrorReason || null,
+  };
+
   res.status(200).json({
     status: req.body.status,
     message: result.saved ? 'Aadhaar details saved successfully' : 'Callback received',
     data: {
       userId: result.userId,
       saved: result.saved,
-      maskedAadharNumber: result.maskedAadharNumber
+      maskedAadharNumber: result.maskedAadharNumber,
+      pan: panData,
     }
   });
 
