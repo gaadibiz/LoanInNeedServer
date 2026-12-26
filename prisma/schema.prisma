@@ -33,6 +33,7 @@ model User {
   digilockerRequestId    String?                 @unique
   digilockerStatus       DigilockerStatus?
   panDigilocker          Json?
+  aadhaarDigilocker      Json?
   aadhaarVerification    AadhaarVerification?
   address                AddressDetail?
   attributionLogs        AttributionLog[]

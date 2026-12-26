@@ -170,6 +170,7 @@ class AadhaarService {
       digilockerRequestId: digilockerDetails.requestId,
       digilockerStatus: 'URL_CREATED',
       panDigilocker: Prisma.DbNull,
+      aadhaarDigilocker: Prisma.DbNull,
     });
 
     let aadhaarDetails = await AadhaarModel.findByUserId(userId);
@@ -189,8 +190,28 @@ class AadhaarService {
       }
     } catch (err) {
       if (err.code === 'P2002') {
+        await this.persistAadhaarDigilocker(user.id, {
+          saved: false,
+          verified: false,
+          aadhaarNumber: resolvedSavedNumber,
+          maskedAadharNumber,
+          documentSaved: false,
+          reason: 'AADHAAR_ALREADY_REGISTERED',
+          message: 'This Aadhaar number is already registered with another account.',
+          requestId,
+        });
         throw new BadRequestError("This Aadhaar number is already registered with another account.");
       }
+      await this.persistAadhaarDigilocker(user.id, {
+        saved: false,
+        verified: false,
+        aadhaarNumber: resolvedSavedNumber,
+        maskedAadharNumber,
+        documentSaved: false,
+        reason: 'AADHAAR_SAVE_FAILED',
+        message: err?.message || 'Failed to save Aadhaar details.',
+        requestId,
+      });
       throw err;
     }
 
@@ -205,6 +226,23 @@ class AadhaarService {
 
 
 
+  async persistAadhaarDigilocker(userId, data, client = prisma) {
+    try {
+      await UserModel.updateUser(
+        userId,
+        {
+          aadhaarDigilocker: {
+            ...data,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+        client
+      );
+    } catch (err) {
+      logger.warn(`[DIGILOCKER AADHAAR] Failed to save User.aadhaarDigilocker for user ${userId}: ${err.message}`);
+    }
+  }
+
   /**
    * Called once the user is back from the Digilocker consent flow: look up
    * the requestId already stored on this user, fetch the e-Aadhaar via
@@ -217,8 +255,20 @@ class AadhaarService {
     const user = await UserModel.findUserById(userId);
     if (!user) throw new NotFoundError(`No user found for Digilocker requestId ${requestId}`);
 
+    const cleanInputAadhaar = aadhaarNumber ? String(aadhaarNumber).replace(/\s/g, '') : null;
+
     if (status !== 'success') {
       await UserModel.updateUser(user.id, { digilockerStatus: 'CONSENT_FAILED' });
+      await this.persistAadhaarDigilocker(user.id, {
+        saved: false,
+        verified: false,
+        aadhaarNumber: cleanInputAadhaar,
+        maskedAadharNumber: null,
+        documentSaved: false,
+        reason: 'CONSENT_FAILED',
+        message: 'DigiLocker consent was not completed.',
+        requestId,
+      });
       logger.warn(`[DIGILOCKER] Consent not completed for user ${user.id}, requestId=${requestId}`);
       return { userId: user.id, saved: false };
     }
@@ -230,9 +280,19 @@ class AadhaarService {
       const existingAadhaar = await AadhaarModel.findByUserId(user.id);
       const isSameVerifiedAadhaar =
         Boolean(existingAadhaar?.verified && existingAadhaar?.eAadhaarFetchedAt) &&
-        (!aadhaarNumber || String(aadhaarNumber).replace(/\s/g, '') === existingAadhaar.aadhaarNumber);
+        (!cleanInputAadhaar || cleanInputAadhaar === existingAadhaar.aadhaarNumber);
 
       if (isSameVerifiedAadhaar) {
+        await this.persistAadhaarDigilocker(user.id, {
+          saved: true,
+          verified: true,
+          aadhaarNumber: existingAadhaar.aadhaarNumber,
+          maskedAadharNumber: existingAadhaar.maskedAadharNumber || null,
+          documentSaved: false,
+          reason: 'RETRY_FETCH_FAILED_PRESERVED',
+          message: err?.message || 'e-Aadhaar fetch failed on retry; previously verified Aadhaar preserved.',
+          requestId,
+        });
         logger.warn(`[DIGILOCKER] Get e-Aadhaar failed on retry for user ${user.id}, keeping previously verified Aadhaar (${existingAadhaar.aadhaarNumber}): ${err.message}`);
         return {
           userId: user.id,
@@ -242,15 +302,27 @@ class AadhaarService {
       }
 
       await UserModel.updateUser(user.id, { digilockerStatus: 'FETCH_FAILED' });
+      await this.persistAadhaarDigilocker(user.id, {
+        saved: false,
+        verified: false,
+        aadhaarNumber: cleanInputAadhaar || existingAadhaar?.aadhaarNumber || null,
+        maskedAadharNumber: null,
+        documentSaved: false,
+        reason: 'FETCH_FAILED',
+        message: err?.message || 'Failed to fetch e-Aadhaar details from DigiLocker.',
+        requestId,
+      });
       logger.error(`[DIGILOCKER] Get e-Aadhaar failed for user ${user.id}, requestId=${requestId}: ${err.message}`);
       throw err;
     }
 
     const maskedAadharNumber = eAadhaar.uid ? String(eAadhaar.uid) : null;
+    let resolvedSavedNumber = cleanInputAadhaar;
     try {
       await prisma.$transaction(async (tx) => {
         const existingAadhaar = await AadhaarModel.findByUserId(user.id, tx);
         const resolvedNumber = existingAadhaar?.aadhaarNumber || (aadhaarNumber && /^[2-9]\d{11}$/.test(String(aadhaarNumber).replace(/\s/g, '')) ? String(aadhaarNumber).replace(/\s/g, '') : `TEMP_${user.id}`);
+        resolvedSavedNumber = resolvedNumber;
         // maskedAadharNumber is declared outside the transaction: it is returned below.
 
         await AadhaarModel.saveEAadhaarDetails(user.id, { ...eAadhaar, uid: resolvedNumber, maskedAadharNumber }, tx);
@@ -297,6 +369,17 @@ class AadhaarService {
           user.id,
           {
             digilockerStatus: 'CONSENT_COMPLETED',
+            aadhaarDigilocker: {
+              saved: true,
+              verified: true,
+              aadhaarNumber: resolvedNumber,
+              maskedAadharNumber,
+              documentSaved: false,
+              reason: null,
+              message: null,
+              requestId,
+              updatedAt: new Date().toISOString(),
+            },
             ...(verifiedUserProfile || {}),
           },
           tx
@@ -310,6 +393,7 @@ class AadhaarService {
       });
 
       // Upload documents outside the DB transaction so image compression & S3 uploads do not block or timeout the transaction
+      let docUploaded = false;
       try {
         if (eAadhaar?.photo) {
           await uploadDigilockerDocument(user.id, prisma, {
@@ -318,6 +402,7 @@ class AadhaarService {
             filename: 'DIGILOCKER_PHOTO.jpg',
             mimetype: 'image/jpeg',
           });
+          docUploaded = true;
         }
         if (eAadhaar?.rawResponse?.aadhaarJpeg) {
           await uploadDigilockerDocument(user.id, prisma, {
@@ -325,6 +410,19 @@ class AadhaarService {
             docType: 'DIGILOCKER_AADHAAR',
             filename: 'DIGILOCKER_AADHAAR.jpg',
             mimetype: 'image/jpeg',
+          });
+          docUploaded = true;
+        }
+        if (docUploaded) {
+          await this.persistAadhaarDigilocker(user.id, {
+            saved: true,
+            verified: true,
+            aadhaarNumber: resolvedSavedNumber,
+            maskedAadharNumber,
+            documentSaved: true,
+            reason: null,
+            message: null,
+            requestId,
           });
         }
       } catch (e) {
@@ -341,8 +439,28 @@ class AadhaarService {
       })();
     } catch (err) {
       if (err.code === 'P2002') {
+        await this.persistAadhaarDigilocker(user.id, {
+          saved: false,
+          verified: false,
+          aadhaarNumber: resolvedSavedNumber,
+          maskedAadharNumber,
+          documentSaved: false,
+          reason: 'AADHAAR_ALREADY_REGISTERED',
+          message: 'This Aadhaar number is already registered with another account.',
+          requestId,
+        });
         throw new BadRequestError("This Aadhaar number is already registered with another account.");
       }
+      await this.persistAadhaarDigilocker(user.id, {
+        saved: false,
+        verified: false,
+        aadhaarNumber: resolvedSavedNumber,
+        maskedAadharNumber,
+        documentSaved: false,
+        reason: 'AADHAAR_SAVE_FAILED',
+        message: err?.message || 'Failed to save Aadhaar details.',
+        requestId,
+      });
       throw err;
     }
 

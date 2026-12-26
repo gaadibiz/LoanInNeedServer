@@ -76,6 +76,26 @@ function mapBumchumActualStatus(status) {
     return String(status).trim().toUpperCase() === 'PENDING' ? 'FRESH' : status;
 }
 
+function buildKycFailureFields(user, aadhaarVerification) {
+    const isPanVerified = Boolean(user?.panVerification?.verified);
+    const isAadhaarVerified = Boolean(
+        aadhaarVerification?.verified && user?.digilockerStatus === 'CONSENT_COMPLETED'
+    );
+    const panDigilocker = user?.panDigilocker || null;
+    const aadhaarDigilocker = user?.aadhaarDigilocker || null;
+
+    return {
+        panDigilocker,
+        aadhaarDigilocker,
+        pan_verification_failure_reason: isPanVerified
+            ? null
+            : (panDigilocker?.message || panDigilocker?.reason || null),
+        aadhaar_verification_failure_reason: isAadhaarVerified
+            ? null
+            : (aadhaarDigilocker?.message || aadhaarDigilocker?.reason || null),
+    };
+}
+
 async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 3) {
     const user = await prisma.user.findUnique({
         where: { id: userId },
@@ -90,6 +110,8 @@ async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 
             gender: true,
             profileType: true,
             panVerification: true,
+            panDigilocker: true,
+            aadhaarDigilocker: true,
             professionalEmail: true,
             digilockerStatus: true,
         }
@@ -350,6 +372,7 @@ async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 
             isPanVerified: user.panVerification && user.panVerification.verified ? '1' : '0',
             isEmailVerified: user.email && user.emailVerified ? '1' : '0',
             isAadhaarVerified: aadhaarVerification && aadhaarVerification.verified && user.digilockerStatus === 'CONSENT_COMPLETED' ? '1' : '0',
+            ...buildKycFailureFields(user, aadhaarVerification),
             IPStatus: ipQualityDetail ? (String(ipQualityDetail.recentAbuse) === 'true' || Number(ipQualityDetail.fraudScore)) > 0 ? 'F' : 'P' : 'N/A',
             employment_type_uuid: employeeDetail?.employmentType === 'SALARIED' ? 'e54e543d-a20e-47b5-8bf1-a087e910d92b' : '3d9d2e30-2754-49f8-be31-3a14c1d720b7',
             action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',
@@ -386,6 +409,8 @@ async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3,
             gender: true,
             profileType: true,
             panVerification: true,
+            panDigilocker: true,
+            aadhaarDigilocker: true,
             professionalEmail: true,
             digilockerStatus: true,
         }
@@ -577,6 +602,7 @@ async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3,
             isPanVerified: user.panVerification && user.panVerification.verified ? '1' : '0',
             isEmailVerified: user.email && user.emailVerified ? '1' : '0',
             isAadhaarVerified: aadhaarVerification && aadhaarVerification.verified && user.digilockerStatus === 'CONSENT_COMPLETED' ? '1' : '0',
+            ...buildKycFailureFields(user, aadhaarVerification),
             IPStatus: ipQualityDetail ? (String(ipQualityDetail.recentAbuse) === 'true' || Number(ipQualityDetail.fraudScore)) > 0 ? 'F' : 'P' : 'N/A',
             employment_type_uuid: employeeDetail?.employmentType === 'SALARIED' ? 'e54e543d-a20e-47b5-8bf1-a087e910d92b' : '3d9d2e30-2754-49f8-be31-3a14c1d720b7',
             action_item_category_uuid: 'f22bd31f-b9cb-4c8e-a07b-50f9b7083812',

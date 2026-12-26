@@ -247,6 +247,7 @@ async function getCompleteProfile(userId) {
     ...userWithoutPassword,
     professionalEmail: user.professionalEmail || null,
     panDigilocker: user.panDigilocker ?? null,
+    aadhaarDigilocker: user.aadhaarDigilocker ?? null,
     latestLocation,
     internalIssue: internalIssue,
     kycStatus,
