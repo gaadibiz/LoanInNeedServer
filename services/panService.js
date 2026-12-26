@@ -159,6 +159,18 @@ class PanService {
 
     // 1. Digilocker 2.0 Get Details
     const details = await signzyService.getDigilockerDetails(requestId);
+    const digilockerMobile = details?.userDetails?.mobile
+      ? String(details.userDetails.mobile).trim()
+      : null;
+    try {
+      await UserModel.updateUser(parsedUserId, {
+        digilockerDetailsResponse: details,
+        ...(digilockerMobile ? { digilockerVerifiedPhone: digilockerMobile } : {}),
+      });
+    } catch (dlSaveErr) {
+      logger.warn(`[DIGILOCKER PAN] Failed to save digilockerDetailsResponse/digilockerVerifiedPhone for user ${parsedUserId}: ${dlSaveErr.message}`);
+    }
+
     const files = Array.isArray(details?.files) ? details.files : [];
     const panFile = files.find((f) => {
       const doctype = String(f?.doctype || '').toUpperCase();

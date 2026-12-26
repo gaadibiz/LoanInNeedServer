@@ -30,9 +30,11 @@ model User {
   attributionDate        DateTime?
   attributionType        AttributionType?
   profileType            ProfileType?
-  digilockerRequestId    String?                 @unique
-  digilockerStatus       DigilockerStatus?
-  panDigilocker          Json?
+  digilockerRequestId         String?                 @unique
+  digilockerStatus            DigilockerStatus?
+  digilockerVerifiedPhone     String?
+  digilockerDetailsResponse   Json?
+  panDigilocker               Json?
   aadhaarDigilocker      Json?
   aadhaarVerification    AadhaarVerification?
   address                AddressDetail?
