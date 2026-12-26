@@ -175,7 +175,15 @@ class AadhaarService {
     let aadhaarDetails = await AadhaarModel.findByUserId(userId);
     try {
       if (aadhaarDetails) {
-        await AadhaarModel.updateAadhaarRecord(userId, { aadhaarNumber: cleanedNumber || aadhaarDetails.aadhaarNumber, verified: false, verifiedAt: null });
+        const isSameVerifiedAadhaar =
+          Boolean(aadhaarDetails.verified && aadhaarDetails.eAadhaarFetchedAt) &&
+          (!cleanedNumber || cleanedNumber === aadhaarDetails.aadhaarNumber);
+
+        await AadhaarModel.updateAadhaarRecord(userId, {
+          aadhaarNumber: cleanedNumber || aadhaarDetails.aadhaarNumber,
+          verified: isSameVerifiedAadhaar ? true : false,
+          verifiedAt: isSameVerifiedAadhaar ? aadhaarDetails.verifiedAt : null,
+        });
       } else if (cleanedNumber) {
         await AadhaarModel.createAadhaarRecord(userId, cleanedNumber);
       }
@@ -219,6 +227,20 @@ class AadhaarService {
     try {
       eAadhaar = await signzyService.getEAadhaarDetails(requestId);
     } catch (err) {
+      const existingAadhaar = await AadhaarModel.findByUserId(user.id);
+      const isSameVerifiedAadhaar =
+        Boolean(existingAadhaar?.verified && existingAadhaar?.eAadhaarFetchedAt) &&
+        (!aadhaarNumber || String(aadhaarNumber).replace(/\s/g, '') === existingAadhaar.aadhaarNumber);
+
+      if (isSameVerifiedAadhaar) {
+        logger.warn(`[DIGILOCKER] Get e-Aadhaar failed on retry for user ${user.id}, keeping previously verified Aadhaar (${existingAadhaar.aadhaarNumber}): ${err.message}`);
+        return {
+          userId: user.id,
+          saved: true,
+          maskedAadharNumber: existingAadhaar.maskedAadharNumber || null,
+        };
+      }
+
       await UserModel.updateUser(user.id, { digilockerStatus: 'FETCH_FAILED' });
       logger.error(`[DIGILOCKER] Get e-Aadhaar failed for user ${user.id}, requestId=${requestId}: ${err.message}`);
       throw err;
