@@ -88,21 +88,37 @@ exports.verifyPAN = async (req, res, next) => {
       logger.info('✅ [KYC] PAN image uploaded successfully for userId=%s', userId);
     }
 
+    const cleanPan = panNumber.trim().toUpperCase();
+
+    // 1.5 If the same PAN is already verified for this user (e.g. via DigiLocker),
+    // skip calling Signzy again so upstream outages don't block the user.
+    const existingPan = await PanModel.findByUserId(userId);
+    if (existingPan?.verified && existingPan.panNumber === cleanPan) {
+      logger.info('✅ [KYC] PAN already verified for userId=%s (skipping Signzy call)', userId);
+      return res.status(200).json({
+        success: true,
+        message: 'PAN verified successfully ✔️',
+        data: {
+          panNumber: cleanPan,
+          aadhaar_linked: Boolean(existingPan.aadhaar_linked),
+          masked_aadhaar: existingPan.masked_aadhaar || null,
+          isVerified: true,
+        }
+      });
+    }
+
     // 2. Signzy API PAN Verification
-    const panDetails = await signzyService.verifyPAN(panNumber.toUpperCase());
+    const panDetails = await signzyService.verifyPAN(cleanPan);
 
     // 2.5 Ensure PAN uniqueness across the system
-    const existingPanByNumber = await PanModel.findByPanNumber(panNumber.toUpperCase());
+    const existingPanByNumber = await PanModel.findByPanNumber(cleanPan);
     if (existingPanByNumber && existingPanByNumber.userId !== userId) {
       throw new BadRequestError('This PAN number is already registered with another account ❌');
     }
 
     // 3. Persist PAN in DB
-    // Check if record exists for this specific user
-    const existingPan = await PanModel.findByUserId(userId);
-
     const panData = {
-      panNumber: panNumber.toUpperCase(),
+      panNumber: cleanPan,
       aadhaar_linked: Boolean(panDetails?.aadhaar_linked),
       masked_aadhaar: panDetails?.masked_aadhaar || null,
       verified: true,
