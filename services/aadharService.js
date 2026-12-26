@@ -185,6 +185,11 @@ class AadhaarService {
       }
       throw err;
     }
+
+    await prisma.panVerification.updateMany({
+      where: { userId },
+      data: { verified: false, verifiedAt: null },
+    });
     logger.info(`[DIGILOCKER] URL created for user ${userId}, requestId=${digilockerDetails.requestId}`);
 
     return digilockerDetails;

@@ -155,69 +155,92 @@ class PanService {
 
     if (!panFile || !panFile.id) {
       logger.warn(`[DIGILOCKER PAN] PANCR document not linked in DigiLocker for user ${parsedUserId}, requestId=${requestId}`);
-      return failWithReason('PAN_NOT_LINKED');
+      const notLinkedRes = await failWithReason('PAN_NOT_LINKED');
+
+      // Best-effort fallback: if user already uploaded a PAN document and still has no PanVerification, extract via OCR
+      (async () => {
+        try {
+          const existingPanDoc = await prisma.userDocument.findFirst({
+            where: { userId: parsedUserId, docType: 'PAN' },
+            orderBy: { uploadedAt: 'desc' },
+            select: { fileUrl: true, mimeType: true },
+          });
+          if (existingPanDoc?.fileUrl) {
+            await this.extractAndSavePanFromDocument({
+              userId: parsedUserId,
+              publicUrl: existingPanDoc.fileUrl,
+              mimetype: existingPanDoc.mimeType || '',
+            });
+          }
+        } catch (err) {
+          logger.warn(`[DIGILOCKER PAN] Fallback PAN OCR failed for user ${parsedUserId}: ${err.message}`);
+        }
+      })();
+
+      return notLinkedRes;
     }
 
     // 2. Extract PAN number immediately from DigiLocker panFile.id (in.gov.pan-PANCR-XXXXXXXXXX)
     //    and save & verify PanVerification right away before fetching PDF/XML files.
-    const cleanPan = ocrService.sanitizePan(String(panFile.id).split('-').pop());
-    if (!cleanPan) {
-      logger.warn(`[DIGILOCKER PAN] Could not extract valid PAN number from panFile.id=${panFile.id} for user ${parsedUserId}`);
-      return failWithReason('PAN_EXTRACTION_FAILED', { documentSaved: false });
-    }
-
-    const existingByPan = await PanModel.findByPanNumber(cleanPan);
-    if (existingByPan && existingByPan.userId !== parsedUserId) {
-      logger.warn(`[DIGILOCKER PAN] PAN ${cleanPan} already registered to user ${existingByPan.userId}, skipping for user ${parsedUserId}`);
-      return failWithReason('PAN_ALREADY_REGISTERED', { documentSaved: false });
-    }
-
-    const existingUserPan = await PanModel.findByUserId(parsedUserId);
-    let resolvedMaskedAadhaar = maskedAadhaarOverride || existingUserPan?.masked_aadhaar || null;
-    if (!resolvedMaskedAadhaar) {
-      try {
-        const aadhaarRecord = await AadhaarModel.findByUserId(parsedUserId);
-        resolvedMaskedAadhaar = aadhaarRecord?.maskedAadharNumber || null;
-      } catch (err) {
-        logger.warn(`[DIGILOCKER PAN] Could not fetch Aadhaar record for masked_aadhaar: ${err.message}`);
+    let cleanPan = ocrService.sanitizePan(String(panFile.id).split('-').pop());
+    if (cleanPan) {
+      const existingByPan = await PanModel.findByPanNumber(cleanPan);
+      if (existingByPan && existingByPan.userId !== parsedUserId) {
+        logger.warn(`[DIGILOCKER PAN] PAN ${cleanPan} already registered to user ${existingByPan.userId}, skipping for user ${parsedUserId}`);
+        return failWithReason('PAN_ALREADY_REGISTERED', { documentSaved: false });
       }
-    }
 
-    const panPayload = {
-      panNumber: cleanPan,
-      verified: true,
-      verifiedAt: new Date(),
-      ...(resolvedMaskedAadhaar
-        ? { aadhaar_linked: true, masked_aadhaar: resolvedMaskedAadhaar }
-        : {}),
-    };
+      const existingUserPan = await PanModel.findByUserId(parsedUserId);
+      let resolvedMaskedAadhaar = maskedAadhaarOverride || existingUserPan?.masked_aadhaar || null;
+      if (!resolvedMaskedAadhaar) {
+        try {
+          const aadhaarRecord = await AadhaarModel.findByUserId(parsedUserId);
+          resolvedMaskedAadhaar = aadhaarRecord?.maskedAadharNumber || null;
+        } catch (err) {
+          logger.warn(`[DIGILOCKER PAN] Could not fetch Aadhaar record for masked_aadhaar: ${err.message}`);
+        }
+      }
 
-    if (existingUserPan) {
-      await PanModel.updatePanRecord(parsedUserId, panPayload);
+      const panPayload = {
+        panNumber: cleanPan,
+        verified: true,
+        verifiedAt: new Date(),
+        ...(resolvedMaskedAadhaar
+          ? { aadhaar_linked: true, masked_aadhaar: resolvedMaskedAadhaar }
+          : {}),
+      };
+
+      if (existingUserPan) {
+        await PanModel.updatePanRecord(parsedUserId, panPayload);
+      } else {
+        await PanModel.createPanRecord(parsedUserId, panPayload);
+      }
+      logger.info(`[DIGILOCKER PAN] ✅ Saved & verified PAN ${cleanPan} for user ${parsedUserId} from panFile.id`);
+
+      await persistPanDigilocker({
+        saved: true,
+        verified: true,
+        panNumber: cleanPan,
+        documentSaved: false,
+        reason: null,
+      });
     } else {
-      await PanModel.createPanRecord(parsedUserId, panPayload);
+      logger.warn(`[DIGILOCKER PAN] Could not extract PAN from panFile.id=${panFile.id} for user ${parsedUserId}, will try OCR on DigiLocker files`);
+      await failWithReason('PAN_EXTRACTION_FAILED', { documentSaved: false });
     }
-    logger.info(`[DIGILOCKER PAN] ✅ Saved & verified PAN ${cleanPan} for user ${parsedUserId} from panFile.id`);
 
-    await persistPanDigilocker({
-      saved: true,
-      verified: true,
-      panNumber: cleanPan,
-      documentSaved: false,
-      reason: null,
-    });
-
-    // 3. Digilocker 2.0 Get Files (best-effort: PDF document & XML user profile) in background
+    // 3. Digilocker 2.0 Get Files (best-effort: PDF document, OCR fallback if cleanPan missing, & XML user profile) in background
     (async () => {
       try {
         let pdfBuffer = null;
+        let pdfUrl = null;
         let xmlText = null;
         try {
           const filesResult = await signzyService.getDigilockerFiles(requestId, [panFile.id]);
           const fetchedFiles = Array.isArray(filesResult?.files) ? filesResult.files : [];
           const panEntry = fetchedFiles.find((f) => f?.id === panFile.id) || fetchedFiles[0];
 
-          const pdfUrl = panEntry?.file?.pdf || null;
+          pdfUrl = panEntry?.file?.pdf || null;
           const xmlUrl = panEntry?.file?.xml || null;
 
           if (pdfUrl) {
@@ -238,7 +261,47 @@ class PanService {
             }
           }
         } catch (filesErr) {
-          logger.warn(`[DIGILOCKER PAN] getDigilockerFiles failed for user ${parsedUserId} (PAN already saved): ${filesErr.message}`);
+          logger.warn(`[DIGILOCKER PAN] getDigilockerFiles failed for user ${parsedUserId}: ${filesErr.message}`);
+        }
+
+        // 3b. Only run OCR if PAN number was NOT already extracted from panFile.id
+        if (!cleanPan && (xmlText || pdfUrl || pdfBuffer)) {
+          try {
+            const ocrResult = await ocrService.extractPan({
+              buffer: pdfBuffer,
+              mimetype: pdfBuffer ? 'application/pdf' : '',
+              publicUrl: pdfUrl,
+              xmlText,
+            });
+            const ocrPan = ocrService.sanitizePan(ocrResult?.pan_number);
+            if (ocrPan) {
+              const existingByOcrPan = await PanModel.findByPanNumber(ocrPan);
+              if (!existingByOcrPan || existingByOcrPan.userId === parsedUserId) {
+                const existingUserPan = await PanModel.findByUserId(parsedUserId);
+                const panPayload = {
+                  panNumber: ocrPan,
+                  verified: true,
+                  verifiedAt: new Date(),
+                };
+                if (existingUserPan) {
+                  await PanModel.updatePanRecord(parsedUserId, panPayload);
+                } else {
+                  await PanModel.createPanRecord(parsedUserId, panPayload);
+                }
+                cleanPan = ocrPan;
+                logger.info(`[DIGILOCKER PAN] ✅ Saved & verified PAN ${cleanPan} for user ${parsedUserId} via OCR fallback`);
+                await persistPanDigilocker({
+                  saved: true,
+                  verified: true,
+                  panNumber: cleanPan,
+                  documentSaved: Boolean(pdfBuffer),
+                  reason: null,
+                });
+              }
+            }
+          } catch (ocrErr) {
+            logger.warn(`[DIGILOCKER PAN] OCR fallback failed for user ${parsedUserId}: ${ocrErr.message}`);
+          }
         }
 
         // 4. Save document as DIGILOCKER_PAN in UserDocument
@@ -265,15 +328,15 @@ class PanService {
               );
               logger.info(`[DIGILOCKER PAN] Uploaded DIGILOCKER_PAN document for user ${parsedUserId}`);
             }
-            await UserModel.updateUser(parsedUserId, {
-              panDigilocker: {
+            if (cleanPan) {
+              await persistPanDigilocker({
                 saved: true,
                 verified: true,
                 panNumber: cleanPan,
                 documentSaved: true,
                 reason: null,
-              },
-            });
+              });
+            }
           } catch (docErr) {
             logger.error(`[DIGILOCKER PAN] Error saving DIGILOCKER_PAN document for user ${parsedUserId}: ${docErr.message}`);
           }
@@ -299,11 +362,12 @@ class PanService {
     })();
 
     return {
-      saved: true,
+      saved: Boolean(cleanPan),
       userId: parsedUserId,
-      panNumber: cleanPan,
-      verified: true,
+      panNumber: cleanPan || null,
+      verified: Boolean(cleanPan),
       documentSaved: false,
+      ...(cleanPan ? {} : { reason: 'PAN_EXTRACTION_FAILED' }),
     };
   }
 
