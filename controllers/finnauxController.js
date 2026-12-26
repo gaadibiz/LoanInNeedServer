@@ -416,9 +416,26 @@ const getFinnauxRawPayloads = asyncHandler(async (req, res) => {
      * ID REQUEST
      * ---------------------------------------------------------
      */
+    const kycVerificationFilter = {
+        aadhaarVerification: {
+            is: {
+                AND: [
+                    { aadhaarNumber: { not: '' } },
+                    { aadhaarNumber: { not: { startsWith: 'TEMP_' } } },
+                ],
+            },
+        },
+        panVerification: {
+            is: {
+                panNumber: { not: '' },
+            },
+        },
+    };
+
     if (hasId) {
         const user = await prisma.user.findFirst({
             where: {
+                ...kycVerificationFilter,
                 loanApplications: {
                     some: applicationFilter,
                 },
@@ -497,6 +514,7 @@ const getFinnauxRawPayloads = asyncHandler(async (req, res) => {
 
     const users = await prisma.user.findMany({
         where: {
+            ...kycVerificationFilter,
             loanApplications: {
                 some: applicationFilter,
             },
