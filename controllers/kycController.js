@@ -90,7 +90,13 @@ exports.verifyPAN = async (req, res, next) => {
 
     const cleanPan = panNumber.trim().toUpperCase();
 
-    // 1.5 If the same PAN is already verified for this user (e.g. via DigiLocker),
+    // 1.5 Ensure PAN uniqueness across the system before calling Signzy
+    const existingPanByNumber = await PanModel.findByPanNumber(cleanPan);
+    if (existingPanByNumber && existingPanByNumber.userId !== userId) {
+      throw new BadRequestError('This PAN number is already registered with another account ❌');
+    }
+
+    // 1.6 If the same PAN is already verified for this user (e.g. via DigiLocker),
     // skip calling Signzy again so upstream outages don't block the user.
     const existingPan = await PanModel.findByUserId(userId);
     if (existingPan?.verified && existingPan.panNumber === cleanPan) {
@@ -107,13 +113,26 @@ exports.verifyPAN = async (req, res, next) => {
       });
     }
 
-    // 2. Signzy API PAN Verification
-    const panDetails = await signzyService.verifyPAN(cleanPan);
-
-    // 2.5 Ensure PAN uniqueness across the system
-    const existingPanByNumber = await PanModel.findByPanNumber(cleanPan);
-    if (existingPanByNumber && existingPanByNumber.userId !== userId) {
-      throw new BadRequestError('This PAN number is already registered with another account ❌');
+    // 2. Signzy API PAN Verification (if upstream is down, still persist PanVerification with verified: false)
+    let panDetails;
+    try {
+      panDetails = await signzyService.verifyPAN(cleanPan);
+    } catch (verifyErr) {
+      const isUpstreamDown = verifyErr?.statusCode === 503 || verifyErr?.errorCode === 'UPSTREAM_SERVICE_DOWN';
+      if (isUpstreamDown && /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+        const unverifiedData = {
+          panNumber: cleanPan,
+          verified: false,
+          verifiedAt: null,
+        };
+        if (existingPan) {
+          await PanModel.updatePanRecord(userId, unverifiedData);
+        } else {
+          await PanModel.createPanRecord(userId, unverifiedData);
+        }
+        logger.warn('⚠️ [KYC] Signzy PAN API down; saved unverified PanVerification for userId=%s, PAN=%s', userId, cleanPan);
+      }
+      throw verifyErr;
     }
 
     // 3. Persist PAN in DB

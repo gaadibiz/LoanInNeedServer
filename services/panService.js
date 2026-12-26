@@ -100,6 +100,17 @@ class PanService {
     return data;
   }
 
+  getPanDigilockerMessage(reason) {
+    const messages = {
+      PAN_ALREADY_REGISTERED: 'This PAN number is already registered with another account.',
+      PAN_NOT_LINKED: 'PAN card is not linked in your DigiLocker account.',
+      PAN_EXTRACTION_FAILED: 'Could not extract a valid PAN number from your DigiLocker PAN record.',
+      MISSING_REQUEST_ID: 'DigiLocker request ID is missing. Please retry DigiLocker verification.',
+      DIGILOCKER_PAN_FAILED: 'Failed to fetch PAN details from DigiLocker.',
+    };
+    return reason ? (messages[reason] || null) : null;
+  }
+
   /**
    * Fetches PAN document from DigiLocker (getDetails -> getFiles),
    * uploads it as UserDocument with docType 'DIGILOCKER_PAN',
@@ -126,14 +137,16 @@ class PanService {
     };
 
     const failWithReason = async (reason, extra = {}) => {
+      const message = this.getPanDigilockerMessage(reason);
       await persistPanDigilocker({
         saved: false,
         verified: false,
         panNumber: null,
         documentSaved: false,
         reason,
+        message,
       });
-      return { saved: false, reason, ...extra };
+      return { saved: false, reason, message, ...extra };
     };
 
     const user = await UserModel.findUserById(parsedUserId);

@@ -493,12 +493,14 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
 
   // SECURITY: this route is unauthenticated and keyed by a guessable user id,
   // so never return the fetched e-Aadhaar payload (name, DOB, address, photo).
+  const resolvedReason = panResult?.reason || panErrorReason || null;
   const panData = {
     saved: Boolean(panResult?.saved),
     verified: Boolean(panResult?.verified),
     panNumber: panResult?.panNumber || null,
     documentSaved: Boolean(panResult?.documentSaved),
-    reason: panResult?.reason || panErrorReason || null,
+    reason: resolvedReason,
+    message: panResult?.message || panService.getPanDigilockerMessage(resolvedReason) || null,
   };
 
   res.status(200).json({
