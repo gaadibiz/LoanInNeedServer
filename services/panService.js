@@ -306,6 +306,68 @@ class PanService {
       documentSaved: false,
     };
   }
+
+  /**
+   * Best-effort OCR extraction of PAN number from an uploaded PAN document
+   * when the user does not already have a PanVerification record.
+   */
+  async extractAndSavePanFromDocument({ userId, buffer = null, mimetype = '', publicUrl = null, client = prisma }) {
+    const parsedUserId = Number(userId);
+    if (!parsedUserId) return null;
+
+    try {
+      const existingUserPan = await client.panVerification.findUnique({
+        where: { userId: parsedUserId },
+        select: { id: true, panNumber: true },
+      });
+      if (existingUserPan?.panNumber) return existingUserPan;
+
+      let resolvedBuffer = buffer;
+      let resolvedMime = mimetype || '';
+
+      if (!resolvedBuffer && publicUrl && !String(publicUrl).toLowerCase().includes('.pdf') && !String(resolvedMime).includes('pdf')) {
+        try {
+          const resp = await axios.get(publicUrl, { responseType: 'arraybuffer', timeout: 10000 });
+          resolvedBuffer = Buffer.from(resp.data);
+          if (!resolvedMime) {
+            resolvedMime = resp.headers?.['content-type'] || 'image/jpeg';
+          }
+        } catch (downloadErr) {
+          logger.warn(`[PAN OCR] Failed to download PAN document for user ${parsedUserId}: ${downloadErr.message}`);
+        }
+      }
+
+      const extracted = await ocrService.extractPan({
+        buffer: resolvedBuffer,
+        mimetype: resolvedMime,
+        publicUrl,
+      });
+      const cleanPan = ocrService.sanitizePan(extracted?.pan_number);
+      if (!cleanPan) return null;
+
+      const existingByPan = await client.panVerification.findUnique({
+        where: { panNumber: cleanPan },
+        select: { userId: true },
+      });
+      if (existingByPan && existingByPan.userId !== parsedUserId) {
+        logger.warn(`[PAN OCR] Extracted PAN ${cleanPan} already belongs to user ${existingByPan.userId}, skipping for user ${parsedUserId}`);
+        return null;
+      }
+
+      const saved = await client.panVerification.create({
+        data: {
+          userId: parsedUserId,
+          panNumber: cleanPan,
+          verified: false,
+        },
+      });
+      logger.info(`[PAN OCR] ✅ Saved extracted PAN ${cleanPan} for user ${parsedUserId}`);
+      return saved;
+    } catch (err) {
+      logger.warn(`[PAN OCR] Failed to extract/save PAN for user ${parsedUserId}: ${err.message}`);
+      return null;
+    }
+  }
 }
 
 module.exports = new PanService();
