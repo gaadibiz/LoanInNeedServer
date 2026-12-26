@@ -124,16 +124,7 @@ class DocumentVerificationService {
     });
 
     document.base64Data = base64Data;
-    if (docType === 'PAN') {
-      const panService = require('./panService');
-      await panService.extractAndSavePanFromDocument({
-        userId,
-        buffer: fileBuffer,
-        mimetype: file.mimetype,
-        publicUrl,
-        client: tx,
-      });
-    }
+    // Note: Do not extract Aadhaar or PAN numbers from user-uploaded documents via OCR.
 
     // 8. Cleanup Temp File
     if (file.path) {

@@ -12,7 +12,6 @@ const { default: axios } = require('axios');
 const { updateLoanApplicationToBumchum, updatedLoanApplicationToBumchum } = require('../services/loanService');
 const moment = require("moment-timezone");
 const UserModel = require('../models/userModel');
-const panService = require('../services/panService');
 
 /**
  * @desc    Rebuild and persist a job's rawRequest from current source data
@@ -1537,7 +1536,6 @@ const createApplicationFromCrm = asyncHandler(async (req, res) => {
 
         const docsList = Array.isArray(body.documents) ? body.documents : [];
         const docIdsByType = {};
-        let panDocInfo = null;
         for (const doc of docsList) {
             const docType = mapCrmDocType(doc?.document_name || doc?.docType);
             const rawFileUrl = doc?.link || doc?.fileUrl || doc?.document || null;
@@ -1564,13 +1562,7 @@ const createApplicationFromCrm = asyncHandler(async (req, res) => {
                 });
             }
             if (docType === 'AADHAAR' && !docIdsByType.aadharDocumentId) docIdsByType.aadharDocumentId = docRecord.id;
-            if (docType === 'PAN' && !docIdsByType.panDocumentId) {
-                docIdsByType.panDocumentId = docRecord.id;
-                panDocInfo = {
-                    fileUrl,
-                    mimeType: doc?.mime_type || '',
-                };
-            }
+            if (docType === 'PAN' && !docIdsByType.panDocumentId) docIdsByType.panDocumentId = docRecord.id;
             if (docType === 'PAY_SLIP' && !docIdsByType.salarySlipDocumentId) docIdsByType.salarySlipDocumentId = docRecord.id;
             if (docType === 'BANK_STATEMENT' && !docIdsByType.bankStatementDocumentId) docIdsByType.bankStatementDocumentId = docRecord.id;
         }
@@ -1620,19 +1612,11 @@ const createApplicationFromCrm = asyncHandler(async (req, res) => {
             );
         }
 
-        return { userId: user.id, applicationId: application.id, status: application.status, panDocInfo };
+        return { userId: user.id, applicationId: application.id, status: application.status };
     }, {
         maxWait: 10000,
         timeout: 30000,
     });
-
-    if (!cleanPan && result.panDocInfo?.fileUrl) {
-        await panService.extractAndSavePanFromDocument({
-            userId: result.userId,
-            publicUrl: result.panDocInfo.fileUrl,
-            mimetype: result.panDocInfo.mimeType,
-        });
-    }
 
     logger.info(`[CRM -> LIN] Created LoanApplication appId=${result.applicationId}, userId=${result.userId}, status=${result.status}`);
 

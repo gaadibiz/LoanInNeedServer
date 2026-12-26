@@ -155,29 +155,7 @@ class PanService {
 
     if (!panFile || !panFile.id) {
       logger.warn(`[DIGILOCKER PAN] PANCR document not linked in DigiLocker for user ${parsedUserId}, requestId=${requestId}`);
-      const notLinkedRes = await failWithReason('PAN_NOT_LINKED');
-
-      // Best-effort fallback: if user already uploaded a PAN document and still has no PanVerification, extract via OCR
-      (async () => {
-        try {
-          const existingPanDoc = await prisma.userDocument.findFirst({
-            where: { userId: parsedUserId, docType: 'PAN' },
-            orderBy: { uploadedAt: 'desc' },
-            select: { fileUrl: true, mimeType: true },
-          });
-          if (existingPanDoc?.fileUrl) {
-            await this.extractAndSavePanFromDocument({
-              userId: parsedUserId,
-              publicUrl: existingPanDoc.fileUrl,
-              mimetype: existingPanDoc.mimeType || '',
-            });
-          }
-        } catch (err) {
-          logger.warn(`[DIGILOCKER PAN] Fallback PAN OCR failed for user ${parsedUserId}: ${err.message}`);
-        }
-      })();
-
-      return notLinkedRes;
+      return failWithReason('PAN_NOT_LINKED');
     }
 
     // 2. Extract PAN number immediately from DigiLocker panFile.id (in.gov.pan-PANCR-XXXXXXXXXX)
@@ -369,68 +347,6 @@ class PanService {
       documentSaved: false,
       ...(cleanPan ? {} : { reason: 'PAN_EXTRACTION_FAILED' }),
     };
-  }
-
-  /**
-   * Best-effort OCR extraction of PAN number from an uploaded PAN document
-   * when the user does not already have a PanVerification record.
-   */
-  async extractAndSavePanFromDocument({ userId, buffer = null, mimetype = '', publicUrl = null, client = prisma }) {
-    const parsedUserId = Number(userId);
-    if (!parsedUserId) return null;
-
-    try {
-      const existingUserPan = await client.panVerification.findUnique({
-        where: { userId: parsedUserId },
-        select: { id: true, panNumber: true },
-      });
-      if (existingUserPan?.panNumber) return existingUserPan;
-
-      let resolvedBuffer = buffer;
-      let resolvedMime = mimetype || '';
-
-      if (!resolvedBuffer && publicUrl && !String(publicUrl).toLowerCase().includes('.pdf') && !String(resolvedMime).includes('pdf')) {
-        try {
-          const resp = await axios.get(publicUrl, { responseType: 'arraybuffer', timeout: 10000 });
-          resolvedBuffer = Buffer.from(resp.data);
-          if (!resolvedMime) {
-            resolvedMime = resp.headers?.['content-type'] || 'image/jpeg';
-          }
-        } catch (downloadErr) {
-          logger.warn(`[PAN OCR] Failed to download PAN document for user ${parsedUserId}: ${downloadErr.message}`);
-        }
-      }
-
-      const extracted = await ocrService.extractPan({
-        buffer: resolvedBuffer,
-        mimetype: resolvedMime,
-        publicUrl,
-      });
-      const cleanPan = ocrService.sanitizePan(extracted?.pan_number);
-      if (!cleanPan) return null;
-
-      const existingByPan = await client.panVerification.findUnique({
-        where: { panNumber: cleanPan },
-        select: { userId: true },
-      });
-      if (existingByPan && existingByPan.userId !== parsedUserId) {
-        logger.warn(`[PAN OCR] Extracted PAN ${cleanPan} already belongs to user ${existingByPan.userId}, skipping for user ${parsedUserId}`);
-        return null;
-      }
-
-      const saved = await client.panVerification.create({
-        data: {
-          userId: parsedUserId,
-          panNumber: cleanPan,
-          verified: false,
-        },
-      });
-      logger.info(`[PAN OCR] ✅ Saved extracted PAN ${cleanPan} for user ${parsedUserId}`);
-      return saved;
-    } catch (err) {
-      logger.warn(`[PAN OCR] Failed to extract/save PAN for user ${parsedUserId}: ${err.message}`);
-      return null;
-    }
   }
 }
 
