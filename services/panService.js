@@ -100,9 +100,10 @@ class PanService {
     return data;
   }
 
-  getPanDigilockerMessage(reason) {
+  getPanDigilockerMessage(reason, extra = {}) {
+    const panSuffix = extra?.panNumber ? ` (${extra.panNumber})` : '';
     const messages = {
-      PAN_ALREADY_REGISTERED: 'This PAN number is already registered with another account.',
+      PAN_ALREADY_REGISTERED: `Your PAN${panSuffix} fetched from DigiLocker is already registered with a different mobile number.`,
       PAN_NOT_LINKED: 'PAN card is not linked in your DigiLocker account.',
       PAN_EXTRACTION_FAILED: 'Could not extract a valid PAN number from your DigiLocker PAN record.',
       MISSING_REQUEST_ID: 'DigiLocker request ID is missing. Please retry DigiLocker verification.',
@@ -137,11 +138,11 @@ class PanService {
     };
 
     const failWithReason = async (reason, extra = {}) => {
-      const message = this.getPanDigilockerMessage(reason);
+      const message = this.getPanDigilockerMessage(reason, extra);
       await persistPanDigilocker({
         saved: false,
         verified: false,
-        panNumber: null,
+        panNumber: extra.panNumber || null,
         documentSaved: false,
         reason,
         message,
@@ -178,7 +179,7 @@ class PanService {
       const existingByPan = await PanModel.findByPanNumber(cleanPan);
       if (existingByPan && existingByPan.userId !== parsedUserId) {
         logger.warn(`[DIGILOCKER PAN] PAN ${cleanPan} already registered to user ${existingByPan.userId}, skipping for user ${parsedUserId}`);
-        return failWithReason('PAN_ALREADY_REGISTERED', { documentSaved: false });
+        return failWithReason('PAN_ALREADY_REGISTERED', { panNumber: cleanPan, documentSaved: false });
       }
 
       const existingUserPan = await PanModel.findByUserId(parsedUserId);
@@ -267,7 +268,10 @@ class PanService {
             const ocrPan = ocrService.sanitizePan(ocrResult?.pan_number);
             if (ocrPan) {
               const existingByOcrPan = await PanModel.findByPanNumber(ocrPan);
-              if (!existingByOcrPan || existingByOcrPan.userId === parsedUserId) {
+              if (existingByOcrPan && existingByOcrPan.userId !== parsedUserId) {
+                logger.warn(`[DIGILOCKER PAN] OCR PAN ${ocrPan} already registered to user ${existingByOcrPan.userId}, skipping for user ${parsedUserId}`);
+                await failWithReason('PAN_ALREADY_REGISTERED', { panNumber: ocrPan, documentSaved: Boolean(pdfBuffer) });
+              } else {
                 const existingUserPan = await PanModel.findByUserId(parsedUserId);
                 const panPayload = {
                   panNumber: ocrPan,
