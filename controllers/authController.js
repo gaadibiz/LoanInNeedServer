@@ -500,7 +500,7 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
     panNumber: panResult?.panNumber || null,
     documentSaved: Boolean(panResult?.documentSaved),
     reason: resolvedReason,
-    message: panResult?.message || panService.getPanDigilockerMessage(resolvedReason) || null,
+    message: panResult?.message || panService.getPanDigilockerMessage(resolvedReason, { panNumber: panResult?.panNumber }) || null,
   };
 
   res.status(200).json({
