@@ -87,6 +87,8 @@ function buildKycFailureFields(user, aadhaarVerification) {
     return {
         panDigilocker,
         aadhaarDigilocker,
+        digilocker_verified_phone: user?.digilockerVerifiedPhone || null,
+        digilocker_details_response: user?.digilockerDetailsResponse || null,
         pan_verification_failure_reason: isPanVerified
             ? null
             : (panDigilocker?.message || panDigilocker?.reason || null),
@@ -112,6 +114,8 @@ async function sendLoanApplicationToBumchum(userId, applicationId = '', stage = 
             panVerification: true,
             panDigilocker: true,
             aadhaarDigilocker: true,
+            digilockerVerifiedPhone: true,
+            digilockerDetailsResponse: true,
             professionalEmail: true,
             digilockerStatus: true,
         }
@@ -411,6 +415,8 @@ async function updatedLoanApplicationToBumchum(userId, applicationId, stage = 3,
             panVerification: true,
             panDigilocker: true,
             aadhaarDigilocker: true,
+            digilockerVerifiedPhone: true,
+            digilockerDetailsResponse: true,
             professionalEmail: true,
             digilockerStatus: true,
         }
