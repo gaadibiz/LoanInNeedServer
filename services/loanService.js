@@ -772,6 +772,7 @@ async function markPriorPendingApplicationsInvalid(userId, newApplicationId, cli
     if (priorPendingApps.length === 0) return;
 
     const priorPendingIds = priorPendingApps.map((a) => a.id);
+
     await client.loanApplication.updateMany({
         where: { id: { in: priorPendingIds }, status: 'PENDING' },
         data: { invalidApplication: true },
