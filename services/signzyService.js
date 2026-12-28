@@ -154,7 +154,7 @@ class SignZyService {
 
     // Signzy posts the consent result here: it must be the live backend, never a dev tunnel.
     const callbackUrl = process.env.DIGILOCKER_CALLBACK_URL
-    // || 'https://be-prod.bumchumfinserve.com/api/auth/aadhaar/save-verified-adhaar-details';
+      || 'https://be-prod.bumchumfinserve.com/api/auth/aadhaar/save-verified-adhaar-details';
     const successRedirectUrl = "https://loaninneed.in/digilocker/callback/success"
     //"https://lender-insurance-bingo-testimony.trycloudflare.com/digilocker/callback/success" || "https://loaninneed.in/digilocker/callback/success";
     const failureRedirectUrl = "https://loaninneed.in/digilocker/callback/failure";
