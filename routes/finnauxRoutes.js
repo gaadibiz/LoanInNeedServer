@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const finnauxController = require('../controllers/finnauxController');
 const { verifyApiKey, verifyFinnauxWebhookAuth } = require('../middleware/apiKeyAuth');
+const { protect } = require('../middleware/authMiddleware');
 
 // Manually trigger Finnaux push
 router.post('/applications/:applicationId/trigger', verifyApiKey, finnauxController.triggerFinnauxIntegration);
@@ -26,6 +27,7 @@ router.put('/webhook/loan-update', verifyFinnauxWebhookAuth, finnauxController.h
 
 // Pull sync & query endpoints for Finnaux Get_CompleteDetail_ForNaveen
 router.post('/loans/sync', verifyFinnauxWebhookAuth, finnauxController.syncFinnauxLoans);
+router.post('/loans/sync-active', protect, finnauxController.syncActiveAndPartiallyPaidLoansFromFinnaux);
 router.post('/applications/batch-details', verifyFinnauxWebhookAuth, finnauxController.getBatchApplicationsWithoutDocuments);
 router.get('/loans/details', verifyApiKey, finnauxController.getFinnauxLoanDetails);
 router.get('/loans/details/:id', verifyApiKey, finnauxController.getFinnauxLoanDetailById);

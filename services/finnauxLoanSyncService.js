@@ -598,14 +598,59 @@ const syncAllFinnauxLoans = async ({
     return summary;
 };
 
+const ACTIVE_LOAN_SYNC_STATUSES = [
+    'LIVE',
+    'PARTIALLY_PAID',
+    'OVERDUE',
+    'DISBUSTED',
+    'APPROVED',
+    'COMPLETED',
+    'IN_PROGRESS'
+];
+
+/**
+ * Syncs all active / partially-paid applications for a single customer from Finnaux -> LoanInNeed DB -> Bumchum CRM.
+ */
+const syncActiveAndPartiallyPaidLoansForUser = async (userId, { onlyIfChanged = false } = {}) => {
+    const apps = await prisma.loanApplication.findMany({
+        where: {
+            userId: Number(userId),
+            status: { in: ACTIVE_LOAN_SYNC_STATUSES },
+        },
+        select: { id: true },
+        orderBy: { id: 'desc' },
+    });
+
+    const results = [];
+    for (const app of apps) {
+        try {
+            const summary = await syncAllFinnauxLoans({
+                crmLoanId: String(app.id),
+                loanTypes: ['Active', 'Closed'],
+                pushToCrm: true,
+                onlyIfChanged,
+                allowedAppStatuses: ACTIVE_LOAN_SYNC_STATUSES,
+            });
+            results.push({ applicationId: app.id, summary });
+        } catch (err) {
+            logger.warn(`[ACTIVE LOAN SYNC] Failed syncing appId=${app.id} for userId=${userId}: ${err?.message || err}`);
+            results.push({ applicationId: app.id, error: err?.message || String(err) });
+        }
+    }
+
+    return { count: apps.length, results };
+};
+
 module.exports = {
     FINNAUX_LOAN_STATUS_MAP,
     VALID_FINNAUX_LOAN_STATUSES,
+    ACTIVE_LOAN_SYNC_STATUSES,
     normalizeFinnauxLoanRecord,
     mapFinnauxLoanStatus,
     resolveLoanApplication,
     hasLoanDetailChanged,
     buildCrmSyncPayload,
     syncSingleFinnauxLoan,
-    syncAllFinnauxLoans
+    syncAllFinnauxLoans,
+    syncActiveAndPartiallyPaidLoansForUser
 };

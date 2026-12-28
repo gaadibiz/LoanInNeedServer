@@ -428,21 +428,17 @@ const requestDigiLocker = asyncHandler(async (req, res) => {
 
   const {
     aadhaarNumber,
+    panNumber,
     successRedirectUrl,
     failureRedirectUrl,
-    redirectUrl,
-    callbackUrl,
-    successRedirectTime,
-    failureRedirectTime
+    redirectUrl
   } = req.body;
 
-  const digilockerDetails = await aadhaarService.requestDigilockerUrl(userId, aadhaarNumber, {
+  const digilockerDetails = await aadhaarService.requestDigilockerUrl(userId, aadhaarNumber, panNumber, {
+    panNumber: panNumber,
     successRedirectUrl,
     failureRedirectUrl,
-    redirectUrl,
-    callbackUrl,
-    successRedirectTime,
-    failureRedirectTime
+    redirectUrl
   });
 
   res.status(200).json({
@@ -461,7 +457,7 @@ const requestDigiLocker = asyncHandler(async (req, res) => {
  * logged-in user.
  */
 const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
-  const userId = req.body.internalId || req.query.internalId;
+  const userId = req.user?.id || req.body.internalId || req.query.internalId;
   console.log("RAW_USER_ID--------", userId)
   if (!userId) {
     throw new BadRequestError('userId is required');
@@ -474,7 +470,11 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
       panResult = await panService.saveVerifiedDigilockerPan(
         Number(userId),
         req.body.requestId || req.query.requestId || null,
-        null
+        null,
+        {
+          panno: req.body.panNumber || req.body.panno || null,
+          panName: req.body.panName || req.body.name || null,
+        }
       );
     } catch (panError) {
       panErrorReason = panError?.message || 'DIGILOCKER_PAN_FAILED';

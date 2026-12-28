@@ -250,8 +250,20 @@ const processSingleFinnauxJob = async (job) => {
 
     const application = await prisma.loanApplication.findUnique({
         where: { id: applicationId },
-        select: { loanAmount: true }
+        select: { loanAmount: true, invalidApplication: true }
     });
+    if (application?.invalidApplication) {
+        logger.info(`[FINNAUX WORKER] Skipping Job ID ${id} (App ${applicationId}): application is marked invalidApplication=true.`);
+        await prisma.finnauxIntegrationJob.update({
+            where: { id },
+            data: {
+                status: 'FAILED',
+                retryCount: 99,
+                lastError: 'Skipped: application marked as invalidApplication=true',
+            },
+        });
+        return;
+    }
     if (!application || !application.loanAmount || application.loanAmount <= 0) {
         throw new Error('Valid loan amount is required for the Finnaux push.');
     }

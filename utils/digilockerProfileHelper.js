@@ -132,10 +132,53 @@ function extractProfileFromPanXml(xmlText) {
   return { name, dob, gender };
 }
 
+/**
+ * Extracts PAN number (ABCDE1234F) from DigiLocker PANCR XML without any AI/OCR.
+ */
+function extractPanFromPanXml(xmlText) {
+  if (!xmlText || typeof xmlText !== 'string') return null;
+
+  const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+  const clean = (val) => {
+    if (!val || typeof val !== 'string') return null;
+    const candidate = val.trim().toUpperCase();
+    return panRegex.test(candidate) ? candidate : null;
+  };
+
+  // Common DigiLocker PANCR XML attributes/tags: <Certificate number="...">, <PAN>...</PAN>
+  const attrPatterns = [
+    /<Certificate\b[^>]*\bnumber\s*=\s*["']([^"']+)["']/i,
+    /\bpanno\s*=\s*["']([^"']+)["']/i,
+    /\bpan\s*=\s*["']([^"']+)["']/i,
+    /\bnum\s*=\s*["']([^"']+)["']/i,
+  ];
+  for (const re of attrPatterns) {
+    const m = xmlText.match(re);
+    const parsed = clean(m?.[1]);
+    if (parsed) return parsed;
+  }
+
+  const tagPatterns = [
+    /<PAN[^>]*>([^<]+)<\/PAN>/i,
+    /<panno[^>]*>([^<]+)<\/panno>/i,
+    /<PanNumber[^>]*>([^<]+)<\/PanNumber>/i,
+  ];
+  for (const re of tagPatterns) {
+    const m = xmlText.match(re);
+    const parsed = clean(m?.[1]);
+    if (parsed) return parsed;
+  }
+
+  // Fallback: first valid PAN pattern anywhere in the XML
+  const anyMatch = xmlText.toUpperCase().match(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/);
+  return anyMatch ? anyMatch[0] : null;
+}
+
 module.exports = {
   normalizeName,
   normalizeGender,
   parseDobToDate,
   extractVerifiedUserProfile,
   extractProfileFromPanXml,
+  extractPanFromPanXml,
 };

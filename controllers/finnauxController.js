@@ -5,8 +5,10 @@ const { NotFoundError, BadRequestError } = require('../GlobalExceptionHandler/ex
 const { buildFinnauxJobPayload, getBase64Documents } = require('../services/finnauxIntegrationService');
 const {
     VALID_FINNAUX_LOAN_STATUSES,
+    ACTIVE_LOAN_SYNC_STATUSES,
     syncSingleFinnauxLoan,
-    syncAllFinnauxLoans
+    syncAllFinnauxLoans,
+    syncActiveAndPartiallyPaidLoansForUser
 } = require('../services/finnauxLoanSyncService');
 const { default: axios } = require('axios');
 const { updateLoanApplicationToBumchum, updatedLoanApplicationToBumchum } = require('../services/loanService');
@@ -391,6 +393,7 @@ const getFinnauxRawPayloads = asyncHandler(async (req, res) => {
         ? {
             id: Number(id),
             blacklist: false,
+            invalidApplication: false,
         }
         : {
             createdAt: {
@@ -398,6 +401,7 @@ const getFinnauxRawPayloads = asyncHandler(async (req, res) => {
                 lt: toDate,
             },
             blacklist: false,
+            invalidApplication: false,
         };
 
     const finnauxJobFilter = hasId
@@ -935,6 +939,79 @@ const syncCustomerApplicationFromFinnaux = asyncHandler(async (req, res) => {
         message: 'Application synced successfully.',
         summary,
         data: updatedApplication,
+    });
+});
+
+/**
+ * @desc    Sync Active / Partially Paid loans from Finnaux -> LoanInNeedServer -> Bumchum CRM
+ * @route   POST /api/loans/sync-active  |  POST /api/finnaux/loans/sync-active
+ * @access  Private (Normal Bearer JWT via protect)
+ */
+const syncActiveAndPartiallyPaidLoansFromFinnaux = asyncHandler(async (req, res) => {
+    const requestedAppId = req.body?.applicationId;
+    if (!requestedAppId) throw new BadRequestError(`Please sync a valid application`);
+    const onlyIfChanged = Boolean(req.body?.onlyIfChanged);
+    const isCustomer = req.user?.role === 'CUSTOMER';
+
+    if (requestedAppId) {
+        const appId = parseInt(requestedAppId, 10);
+        if (!appId || isNaN(appId)) {
+            throw new BadRequestError(`Invalid applicationId: ${requestedAppId}`);
+        }
+        const app = await prisma.loanApplication.findFirst({
+            where: {
+                id: appId,
+                ...(isCustomer ? { userId: req.user.id } : {}),
+            },
+            select: { id: true, status: true },
+        });
+        if (!app) {
+            throw new NotFoundError(`Loan application ${appId} not found.`);
+        }
+
+        const summary = await syncAllFinnauxLoans({
+            crmLoanId: String(app.id),
+            loanTypes: ['Active', 'Closed'],
+            pushToCrm: true,
+            onlyIfChanged: false,
+        });
+
+        const updatedApplication = await prisma.loanApplication.findUnique({
+            where: { id: app.id },
+            include: { finnauxLoanDetail: true },
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: 'Synced Successfully',
+            summary,
+            data: updatedApplication,
+        });
+    }
+
+    if (isCustomer) {
+        const { count, results } = await syncActiveAndPartiallyPaidLoansForUser(req.user.id, { onlyIfChanged });
+
+        return res.status(200).json({
+            success: true,
+            message: `Synced ${count} active/partially paid application(s) from Finnaux and pushed to Bumchum CRM.`,
+            count,
+            results,
+        });
+    }
+
+    // Non-customer (Admin / Staff JWT): sync all open/active/partially-paid applications across Finnaux -> Bumchum
+    const summary = await syncAllFinnauxLoans({
+        loanTypes: ['Active', 'Closed'],
+        pushToCrm: true,
+        onlyIfChanged,
+        allowedAppStatuses: ACTIVE_LOAN_SYNC_STATUSES,
+    });
+
+    return res.status(200).json({
+        success: true,
+        message: 'Active/Partially Paid loans synced from Finnaux and pushed to Bumchum CRM.',
+        summary,
     });
 });
 
@@ -1636,6 +1713,7 @@ module.exports = {
     handleFinnauxLoanWebhook,
     syncFinnauxLoans,
     syncCustomerApplicationFromFinnaux,
+    syncActiveAndPartiallyPaidLoansFromFinnaux,
     getFinnauxLoanDetails,
     getFinnauxLoanDetailById,
     getBatchApplicationsWithoutDocuments,

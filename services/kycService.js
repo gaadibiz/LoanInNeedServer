@@ -202,6 +202,9 @@ async function saveFullKYC(userId, data) {
       });
       logger.info('✅ LoanApplication synced for userId=%s appId=%s (blacklisted=%s)', userId, application.id, isBlacklisted);
 
+      const { markPriorPendingApplicationsInvalid } = require('./loanService');
+      await markPriorPendingApplicationsInvalid(userId, application.id, tx);
+
       try {
         await phonePrefillService.fetchAndSavePrefillDetails(userId, tx);
         logger.info(`[LOAN] Phone prefill details fetched and saved for User ${userId}`);

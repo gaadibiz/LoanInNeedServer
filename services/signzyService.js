@@ -122,6 +122,12 @@ class SignZyService {
       { errorFilter: ignoreClient4xxError, timeout: 60000 }
     );
 
+    this.digilockerPullDocumentV2Breaker = createCircuitBreaker(
+      (data) => this.client.post(SERVICE_URLS.pullDigilockerDocumentsV2, data),
+      'SignZy Digilocker Pull Document V2',
+      { errorFilter: ignoreClient4xxError, timeout: 60000 }
+    );
+
     this.phonePrefillBreaker = createCircuitBreaker(
       (data) => this.client.post(SERVICE_URLS.phonePrefill, data),
       'SignZy Phone Prefill'
@@ -148,9 +154,11 @@ class SignZyService {
 
     // Signzy posts the consent result here: it must be the live backend, never a dev tunnel.
     const callbackUrl = process.env.DIGILOCKER_CALLBACK_URL
-      || 'https://be-prod.bumchumfinserve.com/api/auth/aadhaar/save-verified-adhaar-details';
-    const successRedirectUrl = "https://loaninneed.in/digilocker/callback/success";
+    // || 'https://be-prod.bumchumfinserve.com/api/auth/aadhaar/save-verified-adhaar-details';
+    const successRedirectUrl = "https://loaninneed.in/digilocker/callback/success"
+    //"https://lender-insurance-bingo-testimony.trycloudflare.com/digilocker/callback/success" || "https://loaninneed.in/digilocker/callback/success";
     const failureRedirectUrl = "https://loaninneed.in/digilocker/callback/failure";
+    // "https://lender-insurance-bingo-testimony.trycloudflare.com/digilocker/callback/failure" || "https://loaninneed.in/digilocker/callback/failure";
 
     try {
       const response = await this.digilockerRequestUrlBreaker.fire(
@@ -164,10 +172,14 @@ class SignZyService {
           "failureRedirectUrl": failureRedirectUrl,
           "failureRedirectTime": options.failureRedirectTime || "5",
           "logoVisible": "true",
-          "logo": "https://enr-biolerplate-7may26.s3.ap-south-1.amazonaws.com/company_outlet_logo/navneen_2026-08-22_04-25-56.jpeg",
+          "logo": "https://loaninneed.in/_next/image?url=%2Flin-logo.png&w=384&q=75",
           "supportEmailVisible": "true",
           "supportEmail": "support@signzy.com",
           "docType": [
+            "PANCR",
+            "ADHAR"
+          ],
+          "mandatoryDocTypes": [
             "PANCR",
             "ADHAR"
           ],
@@ -241,14 +253,17 @@ class SignZyService {
         rawResponse: result,
       };
     } catch (error) {
+      const httpStatus = error?.response?.status || null;
+      const upstreamMsg = extractSignzyErrorMessage(error, 'Unable to fetch e-Aadhaar details at this time');
       if (error.response?.data) {
-        logger.error(`SignZy Get e-Aadhaar API Error: ${JSON.stringify(error.response.data)}`);
+        logger.error(`SignZy Get e-Aadhaar API Error (${httpStatus}): ${JSON.stringify(error.response.data)}`);
       } else {
-        logger.error(`SignZy Get e-Aadhaar execution error: ${error.message}`);
+        logger.error(`SignZy Get e-Aadhaar execution error (${error?.code || 'UNKNOWN'}): ${error.message}`);
       }
-      throw new BadRequestError(
-        extractSignzyErrorMessage(error, 'Unable to fetch e-Aadhaar details at this time')
-      );
+      const wrappedError = new BadRequestError(upstreamMsg);
+      wrappedError.upstreamStatus = httpStatus;
+      wrappedError.upstreamCode = error?.code || null;
+      throw wrappedError;
     }
   }
 
@@ -310,6 +325,55 @@ class SignZyService {
       throw new BadRequestError(
         extractSignzyErrorMessage(error, 'Unable to fetch DigiLocker files at this time')
       );
+    }
+  }
+
+  /**
+   * Pull a specific issuer document via DigiLocker 2.0 Pull Document V2 API.
+   * Endpoint: POST /api/v3/digilocker-v2/pullDocumentsV2
+   */
+  async pullDigilockerDocumentV2({
+    requestId,
+    docType = 'PANCR',
+    orgid = '001891',
+    consent = 'Y',
+    searchParameters = {},
+    getBase64Files,
+    getEAadhaarPdf,
+  }) {
+    if (!requestId) {
+      throw new BadRequestError('requestId is required for DigiLocker pullDocumentsV2');
+    }
+
+    const payload = {
+      requestId,
+      docType,
+      orgid,
+      consent,
+      searchParameters,
+      ...(typeof getBase64Files === 'boolean' ? { getBase64Files } : {}),
+      ...(typeof getEAadhaarPdf === 'boolean' ? { getEAadhaarPdf } : {}),
+    };
+
+    try {
+      const response = await this.digilockerPullDocumentV2Breaker.fire(payload);
+      const result = response?.data?.result || response?.data;
+      if (!result) {
+        throw new BadRequestError('Signzy did not return DigiLocker pullDocumentsV2 result');
+      }
+      return result;
+    } catch (error) {
+      const httpStatus = error?.response?.status || null;
+      const upstreamMsg = extractSignzyErrorMessage(error, 'Unable to pull DigiLocker document at this time');
+      if (error.response?.data) {
+        logger.error(`SignZy Digilocker Pull Document V2 API Error (${httpStatus}): ${JSON.stringify(error.response.data)}`);
+      } else {
+        logger.error(`SignZy Digilocker Pull Document V2 execution error (${error?.code || 'UNKNOWN'}): ${error.message}`);
+      }
+      const wrappedError = new BadRequestError(upstreamMsg);
+      wrappedError.upstreamStatus = httpStatus;
+      wrappedError.upstreamCode = error?.code || null;
+      throw wrappedError;
     }
   }
 

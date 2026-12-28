@@ -16,7 +16,8 @@ router.post('/apply', protect, attributionMiddleware,
 // PDF Download (User Auth)
 router.get('/:applicationId/pdf', protect, loanController.downloadApplicationPdf);
 
-// Manual single-application sync from Finnaux -> LoanInNeedServer -> Bumchum (Customer JWT)
+// Manual single-application & active/partially-paid sync from Finnaux -> LoanInNeedServer -> Bumchum (Normal JWT)
+router.post('/sync-active', protect, finnauxController.syncActiveAndPartiallyPaidLoansFromFinnaux);
 router.post('/:applicationId/sync', protect, finnauxController.syncCustomerApplicationFromFinnaux);
 
 // Public Endpoints

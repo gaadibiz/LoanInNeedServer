@@ -6,7 +6,7 @@ const logger = require('../utils/logger');
 const { BadRequestError } = require('../GlobalExceptionHandler/exception');
 const { isOfficialEmail } = require('../utils/validator');
 const { sendLoanApplicationToBumchum } = require('../services/loanService');
-const { syncAllFinnauxLoans } = require('./finnauxLoanSyncService');
+const { syncActiveAndPartiallyPaidLoansForUser } = require('./finnauxLoanSyncService');
 const UtmModel = require('../models/utmModel');
 const AddressModel = require('../models/adressModel');
 
@@ -149,31 +149,10 @@ async function verifyPhoneOtp(phone, code, attribution = null) {
       }
     } else {
       try {
-        const appsToSync = await prisma.loanApplication.findMany({
-          where: {
-            userId: user.id,
-            status: { in: ['LIVE', 'COMPLETED', 'IN_PROGRESS', 'OVERDUE'] },
-          },
-          select: { id: true },
-        });
-        for (const app of appsToSync) {
-          try {
-            await syncAllFinnauxLoans({
-              crmLoanId: String(app.id),
-              loanTypes: ['Active', 'Closed'],
-              pushToCrm: true,
-              onlyIfChanged: true,
-              allowedAppStatuses: ['LIVE', 'COMPLETED', 'IN_PROGRESS', 'OVERDUE'],
-            });
-          } catch (syncErr) {
-            logger.warn(
-              `[LOGIN SYNC] Failed syncing appId=${app.id} for userId=${user.id}: ${syncErr?.message || syncErr}`,
-            );
-          }
-        }
+        await syncActiveAndPartiallyPaidLoansForUser(user.id, { onlyIfChanged: true });
       } catch (loginSyncErr) {
         logger.warn(
-          `[LOGIN SYNC] Error querying applications for userId=${user.id}: ${loginSyncErr?.message || loginSyncErr}`,
+          `[LOGIN SYNC] Error syncing active/partially-paid applications for userId=${user.id}: ${loginSyncErr?.message || loginSyncErr}`,
         );
       }
     }

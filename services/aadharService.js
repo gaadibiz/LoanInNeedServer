@@ -1,6 +1,7 @@
 const prisma = require('../utils/prismaClient');
 const { Prisma } = require('@prisma/client');
 const AadhaarModel = require('../models/aadhaarModel');
+const PanModel = require('../models/panModel');
 const AddressModel = require('../models/adressModel');
 const UserModel = require('../models/userModel');
 const signzyService = require('./signzyService');
@@ -150,7 +151,7 @@ class AadhaarService {
    * @param {string} [aadhaarNumber] - Optional in Digilocker 2.0 flow
    * @param {Object} [options]
    */
-  async requestDigilockerUrl(userId, aadhaarNumber, options = {}) {
+  async requestDigilockerUrl(userId, aadhaarNumber, panNumber, options = {}) {
     // As in the earlier flow: when the user typed an Aadhaar number, validate it and keep it,
     // because Digilocker only returns a masked uid.
     let cleanedNumber = null;
@@ -161,64 +162,119 @@ class AadhaarService {
       }
       const existingAadhaar = await AadhaarModel.findByAadhaarNumber(cleanedNumber);
       if (existingAadhaar && existingAadhaar.userId !== userId) {
-        throw new BadRequestError("This Aadhaar number is already registered with another account.");
+        if (existingAadhaar.verified) {
+          throw new BadRequestError("This Aadhaar number is already registered with another account.");
+        }
+        // Release stale unverified Aadhaar number so the current user does not hit P2002
+        await AadhaarModel.updateAadhaarRecord(existingAadhaar.userId, {
+          aadhaarNumber: `TEMP_${existingAadhaar.userId}`,
+          verified: false,
+          verifiedAt: null,
+        });
+      }
+    }
+
+    // Validate & pre-save PAN if passed in request-digilocker-url body
+    let cleanedPan = null;
+    if (panNumber) {
+      cleanedPan = String(options.panNumber).trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanedPan)) {
+        throw new BadRequestError("Invalid PAN format. Expected format: ABCDE1234F");
+      }
+      const existingByPan = await PanModel.findByPanNumber(cleanedPan);
+      if (existingByPan && existingByPan.userId !== userId) {
+        if (existingByPan.verified) {
+          throw new BadRequestError("This PAN number is already registered with another account.");
+        }
+        // Release stale unverified PAN number so the current user does not hit P2002
+        await PanModel.updatePanRecord(existingByPan.userId, {
+          panNumber: `TEMP_${existingByPan.userId}`,
+          verified: false,
+          verifiedAt: null,
+        });
       }
     }
 
     let digilockerDetails = await signzyService.createDigilockerUrl(userId, options);
+    let aadhaarDetails = await AadhaarModel.findByUserId(userId);
+    const existingUserPan = await PanModel.findByUserId(userId);
+
+    const isSameVerifiedAadhaar =
+      Boolean(aadhaarDetails?.verified) &&
+      (!cleanedNumber || cleanedNumber === aadhaarDetails.aadhaarNumber);
+
+    const isSameVerifiedPan =
+      Boolean(existingUserPan?.verified) &&
+      (!cleanedPan || cleanedPan === existingUserPan.panNumber);
+
     await UserModel.updateUser(userId, {
       digilockerRequestId: digilockerDetails.requestId,
       digilockerStatus: 'URL_CREATED',
-      panDigilocker: Prisma.DbNull,
-      aadhaarDigilocker: Prisma.DbNull,
+      ...(isSameVerifiedPan ? {} : { panDigilocker: Prisma.DbNull }),
+      ...(isSameVerifiedAadhaar ? {} : { aadhaarDigilocker: Prisma.DbNull }),
     });
 
-    let aadhaarDetails = await AadhaarModel.findByUserId(userId);
     try {
       if (aadhaarDetails) {
-        const isSameVerifiedAadhaar =
-          Boolean(aadhaarDetails.verified && aadhaarDetails.eAadhaarFetchedAt) &&
-          (!cleanedNumber || cleanedNumber === aadhaarDetails.aadhaarNumber);
-
-        await AadhaarModel.updateAadhaarRecord(userId, {
-          aadhaarNumber: cleanedNumber || aadhaarDetails.aadhaarNumber,
-          verified: isSameVerifiedAadhaar ? true : false,
-          verifiedAt: isSameVerifiedAadhaar ? aadhaarDetails.verifiedAt : null,
-        });
+        if (!isSameVerifiedAadhaar) {
+          await AadhaarModel.updateAadhaarRecord(userId, {
+            aadhaarNumber: cleanedNumber || aadhaarDetails.aadhaarNumber,
+            verified: false,
+            verifiedAt: null,
+          });
+        }
       } else if (cleanedNumber) {
         await AadhaarModel.createAadhaarRecord(userId, cleanedNumber);
       }
     } catch (err) {
       if (err.code === 'P2002') {
-        await this.persistAadhaarDigilocker(user.id, {
+        await this.persistAadhaarDigilocker(userId, {
           saved: false,
           verified: false,
-          aadhaarNumber: resolvedSavedNumber,
-          maskedAadharNumber,
+          aadhaarNumber: cleanedNumber || null,
+          maskedAadharNumber: null,
           documentSaved: false,
           reason: 'AADHAAR_ALREADY_REGISTERED',
           message: 'This Aadhaar number is already registered with another account.',
-          requestId,
+          requestId: digilockerDetails?.requestId || null,
         });
         throw new BadRequestError("This Aadhaar number is already registered with another account.");
       }
-      await this.persistAadhaarDigilocker(user.id, {
+      await this.persistAadhaarDigilocker(userId, {
         saved: false,
         verified: false,
-        aadhaarNumber: resolvedSavedNumber,
-        maskedAadharNumber,
+        aadhaarNumber: cleanedNumber || null,
+        maskedAadharNumber: null,
         documentSaved: false,
         reason: 'AADHAAR_SAVE_FAILED',
         message: err?.message || 'Failed to save Aadhaar details.',
-        requestId,
+        requestId: digilockerDetails?.requestId || null,
       });
       throw err;
     }
 
-    await prisma.panVerification.updateMany({
-      where: { userId },
-      data: { verified: false, verifiedAt: null },
-    });
+    if (isSameVerifiedPan) {
+      // Same verified PAN (or omitted while already verified) — keep it untouched
+    } else if (cleanedPan) {
+      if (existingUserPan) {
+        await PanModel.updatePanRecord(userId, {
+          panNumber: cleanedPan,
+          verified: false,
+          verifiedAt: null,
+        });
+      } else {
+        await PanModel.createPanRecord(userId, {
+          panNumber: cleanedPan,
+          verified: false,
+          verifiedAt: null,
+        });
+      }
+    } else if (existingUserPan) {
+      await prisma.panVerification.updateMany({
+        where: { userId },
+        data: { verified: false, verifiedAt: null },
+      });
+    }
     logger.info(`[DIGILOCKER] URL created for user ${userId}, requestId=${digilockerDetails.requestId}`);
 
     return digilockerDetails;
@@ -248,6 +304,52 @@ class AadhaarService {
    * the requestId already stored on this user, fetch the e-Aadhaar via
    * Signzy, and persist it.
    */
+  getAadhaarDigilockerMessage(reason) {
+    const messages = {
+      AADHAAR_BAD_REQUEST: 'Invalid DigiLocker session or Aadhaar request. Please restart verification.',
+      DIGILOCKER_AUTH_FAILED: 'DigiLocker authentication failed. Please retry.',
+      DIGILOCKER_ACCESS_DENIED: 'Aadhaar access denied in DigiLocker. Please allow Aadhaar permission and retry.',
+      DIGILOCKER_RATE_LIMITED: 'Too many attempts. Please wait and retry.',
+      AADHAAR_NOT_FOUND: 'Aadhaar not found in your DigiLocker.',
+      UPSTREAM_SERVICE_UNAVAILABLE: 'Aadhaar service is temporarily down. Please retry shortly.',
+      AADHAAR_VALIDATION_ERROR: 'Invalid Aadhaar format. Please check Aadhaar number and retry.',
+      DIGILOCKER_SERVICE_UNAVAILABLE: 'DigiLocker is temporarily busy. Please retry shortly.',
+      CONSENT_FAILED: 'DigiLocker consent was not completed.',
+      AADHAAR_ALREADY_REGISTERED: 'This Aadhaar is already registered with another account.',
+      FETCH_FAILED: 'Could not verify Aadhaar via DigiLocker. Please retry.',
+    };
+    return reason ? (messages[reason] || null) : null;
+  }
+
+  mapEAadhaarErrorReason(err) {
+    const status = err?.upstreamStatus || err?.response?.status || null;
+    const code = err?.upstreamCode || err?.code || null;
+    const msg = String(err?.message || '').toLowerCase();
+
+    if (status === 400) return 'AADHAAR_BAD_REQUEST';
+    if (status === 401) return 'DIGILOCKER_AUTH_FAILED';
+    if (status === 403) {
+      if (msg.includes('rate') || msg.includes('limit') || msg.includes('too many')) {
+        return 'DIGILOCKER_RATE_LIMITED';
+      }
+      return 'DIGILOCKER_ACCESS_DENIED';
+    }
+    if (status === 404) return 'AADHAAR_NOT_FOUND';
+    if (status === 409) return 'UPSTREAM_SERVICE_UNAVAILABLE';
+    if (status === 422) return 'AADHAAR_VALIDATION_ERROR';
+    if ([500, 502, 503, 504].includes(status) || ['EOPENBREAKER', 'ETIMEDOUT', 'ESEMLOCKED'].includes(code)) {
+      return 'DIGILOCKER_SERVICE_UNAVAILABLE';
+    }
+
+    if (msg.includes('not found') || msg.includes('no matching') || msg.includes('no record')) {
+      return 'AADHAAR_NOT_FOUND';
+    }
+    if (msg.includes('upstream')) {
+      return 'UPSTREAM_SERVICE_UNAVAILABLE';
+    }
+    return 'FETCH_FAILED';
+  }
+
   async handleDigilockerCallback(userId, status, aadhaarNumber = null) {
     let requestId = (await UserModel.findUserById(userId))?.digilockerRequestId;
     if (!requestId) throw new BadRequestError('requestId is required');
@@ -273,10 +375,55 @@ class AadhaarService {
       return { userId: user.id, saved: false };
     }
 
+    const preExistingAadhaar = await AadhaarModel.findByUserId(user.id);
+    const isSameVerifiedAadhaarPre =
+      Boolean(preExistingAadhaar?.verified) &&
+      (!cleanInputAadhaar || cleanInputAadhaar === preExistingAadhaar.aadhaarNumber);
+
+    if (isSameVerifiedAadhaarPre) {
+      const existingAadhaarDocs = await prisma.userDocument.findMany({
+        where: {
+          userId: user.id,
+          docType: { in: ['DIGILOCKER_AADHAAR', 'DIGILOCKER_PHOTO'] },
+        },
+        select: { id: true, docType: true },
+      });
+      if (existingAadhaarDocs.length > 0) {
+        await UserModel.updateUser(user.id, { digilockerStatus: 'CONSENT_COMPLETED' });
+        await this.persistAadhaarDigilocker(user.id, {
+          saved: true,
+          verified: true,
+          aadhaarNumber: preExistingAadhaar.aadhaarNumber,
+          maskedAadharNumber: preExistingAadhaar.maskedAadharNumber || null,
+          documentSaved: true,
+          reason: null,
+          message: null,
+          requestId,
+        });
+        logger.info(`[DIGILOCKER] Skipping e-Aadhaar fetch & doc upload for user ${user.id}: Aadhaar (${preExistingAadhaar.aadhaarNumber}) already verified and documents exist.`);
+        (async () => {
+          try {
+            const { checkAndPushBumchumIfReady } = require('./loanService');
+            await checkAndPushBumchumIfReady(user.id);
+          } catch (syncErr) {
+            logger.error(`[BUMCHUM] Failed to sync after Digilocker callback for user ${user.id}: ${syncErr.message}`);
+          }
+        })();
+        return {
+          userId: user.id,
+          saved: true,
+          maskedAadharNumber: preExistingAadhaar.maskedAadharNumber || null,
+        };
+      }
+    }
+
     let eAadhaar;
     try {
       eAadhaar = await signzyService.getEAadhaarDetails(requestId);
     } catch (err) {
+      const httpStatus = err?.upstreamStatus || err?.response?.status || null;
+      const mappedReason = this.mapEAadhaarErrorReason(err);
+      const mappedMessage = this.getAadhaarDigilockerMessage(mappedReason) || err?.message || 'Failed to fetch e-Aadhaar details from DigiLocker.';
       const existingAadhaar = await AadhaarModel.findByUserId(user.id);
       const isSameVerifiedAadhaar =
         Boolean(existingAadhaar?.verified && existingAadhaar?.eAadhaarFetchedAt) &&
@@ -290,10 +437,12 @@ class AadhaarService {
           maskedAadharNumber: existingAadhaar.maskedAadharNumber || null,
           documentSaved: false,
           reason: 'RETRY_FETCH_FAILED_PRESERVED',
-          message: err?.message || 'e-Aadhaar fetch failed on retry; previously verified Aadhaar preserved.',
+          upstreamReason: mappedReason,
+          ...(httpStatus ? { httpStatus } : {}),
+          message: mappedMessage,
           requestId,
         });
-        logger.warn(`[DIGILOCKER] Get e-Aadhaar failed on retry for user ${user.id}, keeping previously verified Aadhaar (${existingAadhaar.aadhaarNumber}): ${err.message}`);
+        logger.warn(`[DIGILOCKER] Get e-Aadhaar failed on retry for user ${user.id} (status=${httpStatus}, reason=${mappedReason}), keeping previously verified Aadhaar (${existingAadhaar.aadhaarNumber}): ${err.message}`);
         return {
           userId: user.id,
           saved: true,
@@ -308,11 +457,12 @@ class AadhaarService {
         aadhaarNumber: cleanInputAadhaar || existingAadhaar?.aadhaarNumber || null,
         maskedAadharNumber: null,
         documentSaved: false,
-        reason: 'FETCH_FAILED',
-        message: err?.message || 'Failed to fetch e-Aadhaar details from DigiLocker.',
+        reason: mappedReason,
+        ...(httpStatus ? { httpStatus } : {}),
+        message: mappedMessage,
         requestId,
       });
-      logger.error(`[DIGILOCKER] Get e-Aadhaar failed for user ${user.id}, requestId=${requestId}: ${err.message}`);
+      logger.error(`[DIGILOCKER] Get e-Aadhaar failed for user ${user.id}, requestId=${requestId}, status=${httpStatus}, reason=${mappedReason}: ${err.message}`);
       throw err;
     }
 
@@ -392,42 +542,44 @@ class AadhaarService {
         timeout: 30000
       });
 
-      // Upload documents outside the DB transaction so image compression & S3 uploads do not block or timeout the transaction
-      let docUploaded = false;
-      try {
-        if (eAadhaar?.photo) {
-          await uploadDigilockerDocument(user.id, prisma, {
-            value: eAadhaar.photo,
-            docType: 'DIGILOCKER_PHOTO',
-            filename: 'DIGILOCKER_PHOTO.jpg',
-            mimetype: 'image/jpeg',
-          });
-          docUploaded = true;
+      // Upload Aadhaar documents in background so image compression & S3 uploads do not block the response
+      (async () => {
+        let docUploaded = false;
+        try {
+          if (eAadhaar?.photo) {
+            await uploadDigilockerDocument(user.id, prisma, {
+              value: eAadhaar.photo,
+              docType: 'DIGILOCKER_PHOTO',
+              filename: 'DIGILOCKER_PHOTO.jpg',
+              mimetype: 'image/jpeg',
+            });
+            docUploaded = true;
+          }
+          if (eAadhaar?.rawResponse?.aadhaarJpeg) {
+            await uploadDigilockerDocument(user.id, prisma, {
+              value: eAadhaar.rawResponse.aadhaarJpeg,
+              docType: 'DIGILOCKER_AADHAAR',
+              filename: 'DIGILOCKER_AADHAAR.jpg',
+              mimetype: 'image/jpeg',
+            });
+            docUploaded = true;
+          }
+          if (docUploaded) {
+            await this.persistAadhaarDigilocker(user.id, {
+              saved: true,
+              verified: true,
+              aadhaarNumber: resolvedSavedNumber,
+              maskedAadharNumber,
+              documentSaved: true,
+              reason: null,
+              message: null,
+              requestId,
+            });
+          }
+        } catch (e) {
+          logger.error("Error uploading Digilocker documents", e);
         }
-        if (eAadhaar?.rawResponse?.aadhaarJpeg) {
-          await uploadDigilockerDocument(user.id, prisma, {
-            value: eAadhaar.rawResponse.aadhaarJpeg,
-            docType: 'DIGILOCKER_AADHAAR',
-            filename: 'DIGILOCKER_AADHAAR.jpg',
-            mimetype: 'image/jpeg',
-          });
-          docUploaded = true;
-        }
-        if (docUploaded) {
-          await this.persistAadhaarDigilocker(user.id, {
-            saved: true,
-            verified: true,
-            aadhaarNumber: resolvedSavedNumber,
-            maskedAadharNumber,
-            documentSaved: true,
-            reason: null,
-            message: null,
-            requestId,
-          });
-        }
-      } catch (e) {
-        logger.error("Error uploading Digilocker documents", e);
-      }
+      })();
 
       (async () => {
         try {

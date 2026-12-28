@@ -289,6 +289,7 @@ model LoanApplication {
   loanType                             LoanType
   loanAmount                           Float?
   otpVerified                          Boolean                @default(false)
+  invalidApplication                   Boolean                @default(false)
   status                               LoanStatus             @default(PENDING)
   employeeId                           String?
   employeeName                         String?

@@ -759,6 +759,37 @@ async function checkAndPushBumchumIfReady(userId) {
     }
 }
 
+async function markPriorPendingApplicationsInvalid(userId, newApplicationId, client = prisma) {
+    const priorPendingApps = await client.loanApplication.findMany({
+        where: {
+            userId,
+            id: { not: newApplicationId },
+            status: 'PENDING',
+            invalidApplication: false,
+        },
+        select: { id: true },
+    });
+    if (priorPendingApps.length === 0) return;
+
+    const priorPendingIds = priorPendingApps.map((a) => a.id);
+    await client.loanApplication.updateMany({
+        where: { id: { in: priorPendingIds }, status: 'PENDING' },
+        data: { invalidApplication: true },
+    });
+    await client.finnauxIntegrationJob.updateMany({
+        where: {
+            applicationId: { in: priorPendingIds },
+            status: { in: ['PENDING', 'FAILED'] },
+        },
+        data: {
+            status: 'FAILED',
+            retryCount: 99,
+            lastError: `Superseded by new application #${newApplicationId} (invalidApplication=true)`,
+        },
+    });
+    logger.info(`[LOAN] Marked ${priorPendingIds.length} prior PENDING application(s) [${priorPendingIds.join(', ')}] as invalidApplication=true for User ${userId}`);
+}
+
 async function createLoanApplication(userId, loanAmount, loanType, reqAttribution, ipAddress = '') {
     let partnerId = null;
     let attributionSource = 'ORGANIC';
@@ -865,6 +896,10 @@ async function createLoanApplication(userId, loanAmount, loanType, reqAttributio
         }
     });
 
+    // Mark any prior unprocessed PENDING applications for this user as invalidApplication = true
+    // so they are not pushed to Finnaux.
+    await markPriorPendingApplicationsInvalid(userId, application.id, prisma);
+
     // --- PHONE PREFILL (Signzy) ---
     // Best-effort: fetched details are saved to PhonePrefillDetail and later
     // forwarded to LOS as-is by the LOS worker. Must not block loan submission.
@@ -934,6 +969,7 @@ async function createLoanApplication(userId, loanAmount, loanType, reqAttributio
 
 module.exports = {
     createLoanApplication,
+    markPriorPendingApplicationsInvalid,
     evaluateEligibility,
     buildSignupRedirectUrl,
     sendLoanApplicationToBumchum,
