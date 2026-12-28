@@ -53,17 +53,17 @@ app.use(helmet({ crossOriginResourcePolicy: false })); // Adjust helmet to allow
 // Trust proxy (required if running behind DO Load Balancer / Reverse Proxy)
 app.set('trust proxy', 1);
 
-// Global Rate Limiting
+// Global Rate Limiting (mounted after CORS so 429 responses still carry CORS headers)
 const rateLimitWindowMs = parseInt(process.env.RATE_LIMIT_WINDOW_MS) || 900000; // 15 mins
-const rateLimitMax = parseInt(process.env.RATE_LIMIT_MAX_REQUESTS) || 100;
+const rateLimitMax = parseInt(process.env.RATE_LIMIT_MAX_REQUESTS) || 300;
 const globalLimiter = rateLimit({
   windowMs: rateLimitWindowMs,
   max: rateLimitMax,
+  skip: (req) => req.method === 'OPTIONS' || req.path === '/users/profile/complete',
   message: { error: 'Too many requests from this IP, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
-app.use('/api', globalLimiter); // Apply to all API routes
 
 // SECURITY: /uploads is intentionally NOT served publicly — it can contain KYC documents.
 // Health check endpoint (Mounted before CORS so container/load balancer health checks never fail)
@@ -161,6 +161,8 @@ app.use(cors({
   },
   credentials: true
 }));
+
+app.use('/api', globalLimiter); // Apply to all API routes after CORS
 
 
 // app.use(cors({
