@@ -27,6 +27,9 @@ async function saveFullKYC(userId, data) {
   // Increase transaction timeout to 30s to avoid "transaction already closed" errors
   const result = await prisma.$transaction(
     async tx => {
+      const { ensureNoRecentUnderProcessApplication, markPriorPendingApplicationsInvalid } = require('./loanService');
+      await ensureNoRecentUnderProcessApplication(userId, tx);
+
       // Fetch existing records first (within the transaction tx)
       const existingEmployment = await EmploymentModel.findByUserId(userId, tx);
       const existingAddress = await AddressModel.findByUserId(userId, tx);
@@ -202,7 +205,6 @@ async function saveFullKYC(userId, data) {
       });
       logger.info('✅ LoanApplication synced for userId=%s appId=%s (blacklisted=%s)', userId, application.id, isBlacklisted);
 
-      const { markPriorPendingApplicationsInvalid } = require('./loanService');
       await markPriorPendingApplicationsInvalid(userId, application.id, tx);
 
       try {

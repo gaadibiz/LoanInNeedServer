@@ -1,5 +1,6 @@
 const prisma = require('../utils/prismaClient');
 const logger = require('../utils/logger');
+const { BadRequestError } = require('../GlobalExceptionHandler/exception');
 const { enqueueJob } = require('../utils/postgresMQ');
 const phonePrefillService = require('./phonePrefillService');
 const ipQualityService = require('./ipQualityService');
@@ -811,7 +812,44 @@ async function markPriorPendingApplicationsInvalid(userId, newApplicationId, cli
     logger.info(`[LOAN] Marked ${priorPendingIds.length} prior PENDING application(s) [${priorPendingIds.join(', ')}] as invalidApplication=true for User ${userId}`);
 }
 
+const UNDER_PROCESS_STATUSES = ['PENDING', 'HOLD', 'IN_PROGRESS'];
+const REAPPLY_COOLDOWN_DAYS = 15;
+
+/**
+ * Blocks new application submission if the user has a non-invalid under-process
+ * application (PENDING, HOLD, IN_PROGRESS) created within the last 15 days.
+ */
+async function ensureNoRecentUnderProcessApplication(userId, client = prisma) {
+    const lastUnderProcess = await client.loanApplication.findFirst({
+        where: {
+            userId,
+            invalidApplication: false,
+            status: { in: UNDER_PROCESS_STATUSES },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true, createdAt: true },
+    });
+
+    if (!lastUnderProcess) return;
+
+    const eligibleAt = new Date(
+        lastUnderProcess.createdAt.getTime() + REAPPLY_COOLDOWN_DAYS * 24 * 60 * 60 * 1000
+    );
+    if (Date.now() < eligibleAt.getTime()) {
+        const remainingDays = Math.ceil((eligibleAt.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+        const eligibleDateStr = eligibleAt.toISOString().split('T')[0];
+        logger.warn(
+            `[LOAN] Blocked reapply for User ${userId}: appId=${lastUnderProcess.id} (${lastUnderProcess.status}) createdAt=${lastUnderProcess.createdAt.toISOString()}, eligibleAt=${eligibleDateStr}`
+        );
+        throw new BadRequestError(
+            `Your previous application is currently under process (${lastUnderProcess.status}). You can submit a new application after ${REAPPLY_COOLDOWN_DAYS} days (on or after ${eligibleDateStr}, ${remainingDays} day(s) remaining).`
+        );
+    }
+}
+
 async function createLoanApplication(userId, loanAmount, loanType, reqAttribution, ipAddress = '') {
+    await ensureNoRecentUnderProcessApplication(userId, prisma);
+
     let partnerId = null;
     let attributionSource = 'ORGANIC';
     let userDocuments = (await prisma.userDocument.findMany({
@@ -990,6 +1028,7 @@ async function createLoanApplication(userId, loanAmount, loanType, reqAttributio
 
 module.exports = {
     createLoanApplication,
+    ensureNoRecentUnderProcessApplication,
     markPriorPendingApplicationsInvalid,
     evaluateEligibility,
     buildSignupRedirectUrl,
