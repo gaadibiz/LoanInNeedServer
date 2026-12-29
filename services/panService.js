@@ -192,6 +192,7 @@ class PanService {
         panNumber: extra.panNumber || null,
         documentSaved: false,
         reason,
+        errorCode: extra.errorCode || reason || extra.httpStatus || null,
         message,
         ...(extra.httpStatus ? { httpStatus: extra.httpStatus } : {}),
       });

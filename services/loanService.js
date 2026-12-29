@@ -81,8 +81,22 @@ function buildKycFailureFields(user, aadhaarVerification) {
     const isAadhaarVerified = Boolean(
         aadhaarVerification?.verified && user?.digilockerStatus === 'CONSENT_COMPLETED'
     );
-    const panDigilocker = user?.panDigilocker || null;
-    const aadhaarDigilocker = user?.aadhaarDigilocker || null;
+    const rawPanDigilocker = user?.panDigilocker || null;
+    const rawAadhaarDigilocker = user?.aadhaarDigilocker || null;
+
+    const panErrorCode = isPanVerified
+        ? null
+        : (rawPanDigilocker?.errorCode || rawPanDigilocker?.reason || rawPanDigilocker?.httpStatus || null);
+    const aadhaarErrorCode = isAadhaarVerified
+        ? null
+        : (rawAadhaarDigilocker?.errorCode || rawAadhaarDigilocker?.reason || rawAadhaarDigilocker?.httpStatus || null);
+
+    const panDigilocker = rawPanDigilocker
+        ? { ...rawPanDigilocker, ...(panErrorCode ? { errorCode: panErrorCode } : {}) }
+        : null;
+    const aadhaarDigilocker = rawAadhaarDigilocker
+        ? { ...rawAadhaarDigilocker, ...(aadhaarErrorCode ? { errorCode: aadhaarErrorCode } : {}) }
+        : null;
 
     return {
         panDigilocker,
@@ -95,6 +109,8 @@ function buildKycFailureFields(user, aadhaarVerification) {
         aadhaar_verification_failure_reason: isAadhaarVerified
             ? null
             : (aadhaarDigilocker?.message || aadhaarDigilocker?.reason || null),
+        pan_verification_error_code: panErrorCode,
+        aadhaar_verification_error_code: aadhaarErrorCode,
     };
 }
 

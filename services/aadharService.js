@@ -284,11 +284,18 @@ class AadhaarService {
 
   async persistAadhaarDigilocker(userId, data, client = prisma) {
     try {
+      const errorCode =
+        data?.errorCode !== undefined
+          ? data.errorCode
+          : !data?.verified
+            ? (data?.reason || data?.httpStatus || null)
+            : null;
       await UserModel.updateUser(
         userId,
         {
           aadhaarDigilocker: {
             ...data,
+            errorCode,
             updatedAt: new Date().toISOString(),
           },
         },
