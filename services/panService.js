@@ -106,11 +106,12 @@ class PanService {
     const messages = {
       PAN_ALREADY_REGISTERED: `PAN${panSuffix} is already registered with another mobile number.`,
       PAN_NOT_LINKED: 'PAN is not linked in your DigiLocker.',
+      PAN_NOT_IN_DIGILOCKER: 'PAN is not available in your DigiLocker.',
       PAN_SEARCH_PARAMS_MISSING: 'PAN number is required for DigiLocker verification.',
       PAN_PULL_BAD_REQUEST: 'Invalid PAN number. Please check PAN and retry.',
       PAN_PULL_VALIDATION_ERROR: 'Invalid PAN number. Please check PAN and retry.',
       DIGILOCKER_AUTH_FAILED: 'DigiLocker authentication failed. Please retry.',
-      DIGILOCKER_ACCESS_DENIED: 'Service is unable to fetch PAN details',
+      DIGILOCKER_ACCESS_DENIED: 'PAN was not selected in DigiLocker. Please retry and give PAN consent.',
       DIGILOCKER_RATE_LIMITED: 'Too many attempts. Please wait and retry.',
       UPSTREAM_SERVICE_UNAVAILABLE: 'PAN service is temporarily down. Please retry shortly.',
       DIGILOCKER_SERVICE_UNAVAILABLE: 'DigiLocker is temporarily busy. Please retry shortly.',
@@ -135,7 +136,7 @@ class PanService {
       return 'DIGILOCKER_ACCESS_DENIED';
     }
     if (status === 404) return 'PAN_NOT_LINKED';
-    if (status === 409) return 'UPSTREAM_SERVICE_UNAVAILABLE';
+    if (status === 409) return 'PAN_NOT_IN_DIGILOCKER';
     if (status === 422) return 'PAN_PULL_VALIDATION_ERROR';
     if ([500, 502, 503, 504].includes(status) || ['EOPENBREAKER', 'ETIMEDOUT', 'ESEMLOCKED'].includes(code)) {
       return 'DIGILOCKER_SERVICE_UNAVAILABLE';
