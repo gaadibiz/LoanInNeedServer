@@ -734,13 +734,14 @@ async function checkAndPushBumchumIfReady(userId) {
         const uploadedTypes = new Set(documents.map(doc => doc.docType));
         const allRequiredDocsReceived = BUMCHUM_REQUIRED_DOC_TYPES.every(type => uploadedTypes.has(type));
         console.log("GET DOCUMENTS : ", uploadedTypes)
-        if (!allRequiredDocsReceived) return;
+        if (!allRequiredDocsReceived) return 0;
 
         const applications = await prisma.loanApplication.findMany({
             where: { userId, bumchumSyncedAt: null },
             orderBy: { createdAt: 'asc' }
         });
 
+        let pushedCount = 0;
         for (const application of applications) {
             try {
                 await sendLoanApplicationToBumchum(userId, application.id);
@@ -749,13 +750,16 @@ async function checkAndPushBumchumIfReady(userId) {
                     where: { id: application.id },
                     data: { bumchumSyncedAt: new Date() }
                 });
+                pushedCount += 1;
                 logger.info(`[BUMCHUM] Synced application for userId=${userId} appId=${application.id}`);
             } catch (error) {
                 logger.error(`[BUMCHUM] Failed to push application appId=${application.id} for User ${userId}: ${error.message}`);
             }
         }
+        return pushedCount;
     } catch (error) {
         logger.error(`[BUMCHUM] Failed to check/push application(s) for User ${userId}: ${error.message}`);
+        return 0;
     }
 }
 

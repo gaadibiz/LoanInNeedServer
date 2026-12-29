@@ -538,7 +538,11 @@ const saveVerifiedAadhaarDetails = asyncHandler(async (req, res) => {
     }
 
     try {
-      await checkAndPushBumchumIfReady(Number(userId));
+      const pushedCount = await checkAndPushBumchumIfReady(Number(userId));
+      if (!pushedCount) {
+        await sendLoanApplicationToBumchum(Number(userId), '', "2");
+        logger.info(`[BUMCHUM] Synced DigiLocker KYC status (Stage 2) for User ${userId}`);
+      }
     } catch (error) {
       logger.error(`[BUMCHUM] Failed to sync after saving verified Aadhaar details for User ${userId}: ${error.message}`);
     }
