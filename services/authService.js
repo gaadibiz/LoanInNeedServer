@@ -41,16 +41,19 @@ async function requestPhoneOtp(phone) {
     logger.warn('Invalid phone number format: %s', targetPhone);
     throw new BadRequestError('Phone number must include country code, e.g., +919830069363');
   }
-  // Check if user already exists
+  // Check if user already exists (request-otp is for new user signup; existing users use /api/users/login)
   const existingUser = await prisma.user.findUnique({ where: { phone: targetPhone } });
-  const isExistingUser = !!existingUser;
+  if (existingUser) {
+    logger.warn(`[AUTH SERVICE] Signup OTP blocked for existing user: ${targetPhone}`);
+    throw new BadRequestError('User already exists. Please login.');
+  }
 
   // Use new SMS OTP service
   await smsOtpService.sendOtp(targetPhone);
 
-  logger.info('OTP sent successfully to %s (existingUser=%s)', targetPhone, isExistingUser);
+  logger.info('OTP sent successfully to %s (existingUser=false)', targetPhone);
 
-  return { message: 'OTP sent successfully.', isExistingUser };
+  return { message: 'OTP sent successfully.', isExistingUser: false };
 }
 
 // ==============================
