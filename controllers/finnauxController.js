@@ -434,6 +434,12 @@ const getFinnauxRawPayloads = asyncHandler(async (req, res) => {
                 panNumber: { not: '' },
             },
         },
+        AND: [
+            { documents: { some: { docType: 'AADHAAR' } } },
+            { documents: { some: { docType: 'PAN' } } },
+            { documents: { some: { docType: 'PAY_SLIP' } } },
+            { documents: { some: { docType: 'BANK_STATEMENT' } } },
+        ],
     };
 
     if (hasId) {
