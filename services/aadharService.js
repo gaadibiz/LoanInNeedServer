@@ -198,24 +198,38 @@ class AadhaarService {
     let digilockerDetails = await signzyService.createDigilockerUrl(userId, options);
     let aadhaarDetails = await AadhaarModel.findByUserId(userId);
     const existingUserPan = await PanModel.findByUserId(userId);
+    const currentUser = await UserModel.findUserById(userId);
+
+    const cleanedPanName = options?.panName ? String(options.panName).trim() : null;
+    const prevPanName = currentUser?.panDigilocker?.panName
+      ? String(currentUser.panDigilocker.panName).trim()
+      : null;
 
     const isSameVerifiedAadhaar =
       Boolean(aadhaarDetails?.verified) &&
       (!cleanedNumber || cleanedNumber === aadhaarDetails.aadhaarNumber);
 
+    const isPanNumberSame = !cleanedPan || cleanedPan === existingUserPan?.panNumber;
+    const isPanNameSame =
+      !cleanedPanName ||
+      !prevPanName ||
+      cleanedPanName.toLowerCase() === prevPanName.toLowerCase();
+
     const isSameVerifiedPan =
       Boolean(existingUserPan?.verified) &&
-      (!cleanedPan || cleanedPan === existingUserPan.panNumber);
+      isPanNumberSame &&
+      isPanNameSame;
 
-    const cleanedPanName = options?.panName ? String(options.panName).trim() : null;
+    const effectivePan = cleanedPan || existingUserPan?.panNumber || currentUser?.panDigilocker?.panno || null;
+    const effectivePanName = cleanedPanName || prevPanName || null;
     const initialPanDigilocker =
-      cleanedPan || cleanedPanName
+      effectivePan || effectivePanName
         ? {
             saved: false,
             verified: false,
-            panNumber: cleanedPan || existingUserPan?.panNumber || null,
-            panno: cleanedPan || existingUserPan?.panNumber || null,
-            panName: cleanedPanName,
+            panNumber: effectivePan,
+            panno: effectivePan,
+            panName: effectivePanName,
           }
         : Prisma.DbNull;
 

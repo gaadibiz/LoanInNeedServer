@@ -270,9 +270,18 @@ class PanService {
       return failWithReason('PAN_SEARCH_PARAMS_MISSING');
     }
 
+    const prevPanName = user?.panDigilocker?.panName
+      ? String(user.panDigilocker.panName).trim()
+      : null;
+    const isSamePanName =
+      !searchName ||
+      !prevPanName ||
+      searchName.toLowerCase() === prevPanName.toLowerCase();
+
     const isSameVerifiedPan =
       Boolean(existingUserPan?.verified && existingUserPan?.panNumber) &&
-      (!searchPan || searchPan === existingUserPan.panNumber);
+      (!searchPan || searchPan === existingUserPan.panNumber) &&
+      isSamePanName;
 
     if (isSameVerifiedPan) {
       const existingPanDoc = await prisma.userDocument.findFirst({
