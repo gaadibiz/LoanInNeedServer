@@ -735,26 +735,33 @@ async function checkBumchumBlockStatus({ aadhaarNumber, contactNumber, email, pa
     }
 }
 
-// Documents required by sendLoanApplicationToBumchum's payload mapping.
+// Documents required to mark bumchumSyncedAt complete, while any uploaded doc
+// (including DigiLocker docs) should be pushed to CRM immediately.
 const BUMCHUM_REQUIRED_DOC_TYPES = ['AADHAAR', 'PAN', 'PAY_SLIP', 'BANK_STATEMENT'];
+const BUMCHUM_SYNCABLE_DOC_TYPES = [
+    ...BUMCHUM_REQUIRED_DOC_TYPES,
+    'DIGILOCKER_AADHAAR',
+    'DIGILOCKER_PAN',
+    'DIGILOCKER_PHOTO',
+];
 
-// KYC form data (LoanApplication) and documents are submitted at different times,
-// so the Bumchum lead can only be pushed once both are available. A user can have
-// several applications (re-applications), each gets its own push exactly once,
-// mirroring how LOS/Finnaux jobs are created per application rather than per user.
+// KYC form data (LoanApplication) and documents are submitted at different times.
+// Push available documents to Bumchum immediately whenever at least one document exists,
+// and mark bumchumSyncedAt once all 4 required doc types are received.
 async function checkAndPushBumchumIfReady(userId) {
     try {
         const documents = await prisma.userDocument.findMany({
-            where: { userId, docType: { in: BUMCHUM_REQUIRED_DOC_TYPES } },
+            where: { userId, docType: { in: BUMCHUM_SYNCABLE_DOC_TYPES } },
             select: { docType: true }
         });
         const uploadedTypes = new Set(documents.map(doc => doc.docType));
+        const hasAnyDocument = uploadedTypes.size > 0;
         const allRequiredDocsReceived = BUMCHUM_REQUIRED_DOC_TYPES.every(type => uploadedTypes.has(type));
         console.log("GET DOCUMENTS : ", uploadedTypes)
-        if (!allRequiredDocsReceived) return 0;
+        if (!hasAnyDocument) return 0;
 
         const applications = await prisma.loanApplication.findMany({
-            where: { userId, bumchumSyncedAt: null },
+            where: { userId, bumchumSyncedAt: null, invalidApplication: false },
             orderBy: { createdAt: 'asc' }
         });
 
@@ -763,12 +770,14 @@ async function checkAndPushBumchumIfReady(userId) {
             try {
                 await sendLoanApplicationToBumchum(userId, application.id);
 
-                await prisma.loanApplication.update({
-                    where: { id: application.id },
-                    data: { bumchumSyncedAt: new Date() }
-                });
+                if (allRequiredDocsReceived) {
+                    await prisma.loanApplication.update({
+                        where: { id: application.id },
+                        data: { bumchumSyncedAt: new Date() }
+                    });
+                }
                 pushedCount += 1;
-                logger.info(`[BUMCHUM] Synced application for userId=${userId} appId=${application.id}`);
+                logger.info(`[BUMCHUM] Synced application for userId=${userId} appId=${application.id} (allRequiredDocsReceived=${allRequiredDocsReceived})`);
             } catch (error) {
                 logger.error(`[BUMCHUM] Failed to push application appId=${application.id} for User ${userId}: ${error.message}`);
             }
