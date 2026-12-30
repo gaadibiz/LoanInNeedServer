@@ -301,11 +301,38 @@ const updateLoanStatusFromLos = asyncHandler(async (req, res) => {
 /**
  * Sends eligibility check lead data to Bumchum without requiring a saved LoanApplication.
  */
+const ELIGIBILITY_LEAD_BLOCK_STATUSES = ['REJECTED', 'HOLD', 'IN_PROGRESS', 'PENDING'];
+const ELIGIBILITY_LEAD_COOLDOWN_DAYS = 30;
+
+async function findRecentCooldownApplication(userId) {
+    if (!userId) return null;
+    const cutoffDate = new Date(Date.now() - ELIGIBILITY_LEAD_COOLDOWN_DAYS * 24 * 60 * 60 * 1000);
+    return prisma.loanApplication.findFirst({
+        where: {
+            userId: Number(userId),
+            invalidApplication: false,
+            status: { in: ELIGIBILITY_LEAD_BLOCK_STATUSES },
+            createdAt: { gt: cutoffDate },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true, createdAt: true },
+    });
+}
+
 async function sendEligibilityLeadToBumchum(userId, payload = {}, ipAddress = '') {
     if (!userId) return;
 
     try {
         const numericUserId = Number(userId);
+        const recentApp = await findRecentCooldownApplication(numericUserId);
+
+        if (recentApp) {
+            logger.info(
+                `[ELIGIBILITY] Skipping Bumchum lead creation for userId=${userId}: recent application appId=${recentApp.id} (${recentApp.status}) createdAt=${recentApp.createdAt.toISOString()} is within ${ELIGIBILITY_LEAD_COOLDOWN_DAYS}-day window`
+            );
+            return;
+        }
+
         const [user, aadhaarVerification, ipQualityDetail, addressDetail] = await Promise.all([
             prisma.user.findUnique({
                 where: { id: numericUserId },
@@ -397,6 +424,28 @@ const checkEligibility = asyncHandler(async (req, res) => {
         expense,
         tenure
     } = req.body;
+
+    const recentApp = await findRecentCooldownApplication(req.user?.id);
+    if (recentApp) {
+        const eligibleAt = new Date(
+            recentApp.createdAt.getTime() + ELIGIBILITY_LEAD_COOLDOWN_DAYS * 24 * 60 * 60 * 1000
+        );
+        const remainingDays = Math.max(
+            1,
+            Math.ceil((eligibleAt.getTime() - Date.now()) / (24 * 60 * 60 * 1000))
+        );
+        const eligibleDateStr = eligibleAt.toISOString().split('T')[0];
+        logger.info(
+            `[ELIGIBILITY] User ${req.user?.id} marked not eligible due to recent appId=${recentApp.id} (${recentApp.status}) within ${ELIGIBILITY_LEAD_COOLDOWN_DAYS}-day window`
+        );
+        return res.status(200).json({
+            eligible: false,
+            reason: `Your previous application (${recentApp.status}) is within the ${ELIGIBILITY_LEAD_COOLDOWN_DAYS}-day policy window. You can reapply on or after ${eligibleDateStr} (${remainingDays} day(s) remaining).`,
+            applicationStatus: recentApp.status,
+            eligibleAfter: eligibleDateStr,
+            remainingDays,
+        });
+    }
 
     let responsePayload = null;
 
