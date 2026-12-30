@@ -185,12 +185,19 @@ class PanService {
       }
     };
 
+    let requestedPan = null;
+    let requestedPanName = null;
+
     const failWithReason = async (reason, extra = {}) => {
       const message = this.getPanDigilockerMessage(reason, extra);
+      const pannoVal = extra.panno || extra.panNumber || requestedPan || null;
+      const panNameVal = extra.panName || requestedPanName || null;
       await persistPanDigilocker({
         saved: false,
         verified: false,
-        panNumber: extra.panNumber || null,
+        panNumber: extra.panNumber || requestedPan || null,
+        panno: pannoVal,
+        panName: panNameVal,
         documentSaved: false,
         reason,
         errorCode: extra.errorCode || reason || extra.httpStatus || null,
@@ -201,6 +208,8 @@ class PanService {
     };
 
     const user = await UserModel.findUserById(parsedUserId);
+    requestedPan = this.sanitizePanNumber(searchOverrides?.panno) || this.sanitizePanNumber(user?.panDigilocker?.panno || user?.panDigilocker?.panNumber) || null;
+    requestedPanName = String(searchOverrides?.panName || user?.panDigilocker?.panName || '').trim() || null;
     const requestId = requestIdOverride || user?.digilockerRequestId;
     if (!requestId) {
       logger.warn(`[DIGILOCKER PAN] Missing requestId for user ${parsedUserId}`);
@@ -246,11 +255,15 @@ class PanService {
       null;
     const searchName = String(
       searchOverrides?.panName ||
+      user?.panDigilocker?.panName ||
       user?.name ||
       aadhaarRecord?.name ||
       prefillFullName ||
       ''
     ).trim() || null;
+
+    requestedPan = searchPan;
+    requestedPanName = searchName;
 
     if (!searchPan) {
       logger.warn(`[DIGILOCKER PAN] Missing pullDocumentsV2 panno for user ${parsedUserId}`);
@@ -271,6 +284,8 @@ class PanService {
           saved: true,
           verified: true,
           panNumber: existingUserPan.panNumber,
+          panno: searchPan || existingUserPan.panNumber,
+          panName: searchName,
           documentSaved: true,
           reason: null,
         });
@@ -285,11 +300,10 @@ class PanService {
       }
     }
 
-    // If customer already has a PanVerification row in DB, send only panno (skip panName);
-    // otherwise include panName if available.
+    // Include both panno and panName (when available) in pullDocumentsV2 searchParameters
     const searchParameters = {
       panno: searchPan,
-      ...(!existingUserPan && searchName ? { panName: searchName } : {}),
+      ...(searchName ? { panName: searchName } : {}),
     };
 
     // 2. Call DigiLocker 2.0 Pull Document V2 (docType: PANCR, orgid: 001891)
@@ -368,6 +382,8 @@ class PanService {
       saved: true,
       verified: true,
       panNumber: cleanPan,
+      panno: searchPan || cleanPan,
+      panName: searchName,
       documentSaved: false,
       reason: null,
     });
@@ -467,6 +483,8 @@ class PanService {
               saved: true,
               verified: true,
               panNumber: cleanPan,
+              panno: searchPan || cleanPan,
+              panName: searchName,
               documentSaved: true,
               reason: null,
             });

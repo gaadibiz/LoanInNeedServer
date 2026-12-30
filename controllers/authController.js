@@ -429,6 +429,7 @@ const requestDigiLocker = asyncHandler(async (req, res) => {
   const {
     aadhaarNumber,
     panNumber,
+    panName,
     successRedirectUrl,
     failureRedirectUrl,
     redirectUrl
@@ -436,6 +437,7 @@ const requestDigiLocker = asyncHandler(async (req, res) => {
 
   const digilockerDetails = await aadhaarService.requestDigilockerUrl(userId, aadhaarNumber, panNumber, {
     panNumber: panNumber,
+    panName: panName,
     successRedirectUrl,
     failureRedirectUrl,
     redirectUrl

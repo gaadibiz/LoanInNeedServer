@@ -207,10 +207,22 @@ class AadhaarService {
       Boolean(existingUserPan?.verified) &&
       (!cleanedPan || cleanedPan === existingUserPan.panNumber);
 
+    const cleanedPanName = options?.panName ? String(options.panName).trim() : null;
+    const initialPanDigilocker =
+      cleanedPan || cleanedPanName
+        ? {
+            saved: false,
+            verified: false,
+            panNumber: cleanedPan || existingUserPan?.panNumber || null,
+            panno: cleanedPan || existingUserPan?.panNumber || null,
+            panName: cleanedPanName,
+          }
+        : Prisma.DbNull;
+
     await UserModel.updateUser(userId, {
       digilockerRequestId: digilockerDetails.requestId,
       digilockerStatus: 'URL_CREATED',
-      ...(isSameVerifiedPan ? {} : { panDigilocker: Prisma.DbNull }),
+      ...(isSameVerifiedPan ? {} : { panDigilocker: initialPanDigilocker }),
       ...(isSameVerifiedAadhaar ? {} : { aadhaarDigilocker: Prisma.DbNull }),
     });
 

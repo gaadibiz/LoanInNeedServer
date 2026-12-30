@@ -10,8 +10,13 @@ exports.submitDocumentVerification = async (req, res) => {
     res.status(200).json(result);
   } catch (err) {
     console.error("Document Submit Error:", err.message);
+    const message = err.message || "Document upload failed";
     res.status(err.statusCode || 500).json({
-      message: err.message || "Document upload failed",
+      success: false,
+      status: "error",
+      message,
+      error: message,
+      ...(err.code ? { code: err.code } : {}),
     });
   }
 };
@@ -22,7 +27,14 @@ exports.uploadDocument = async (req, res) => {
     const file = req.file;
     const { type } = req.params;
 
-    if (!file) throw new Error("No file uploaded");
+    if (!file) {
+      return res.status(400).json({
+        success: false,
+        status: "error",
+        message: "No file uploaded",
+        error: "No file uploaded",
+      });
+    }
     console.log(
       type,
       "----->"
@@ -31,13 +43,19 @@ exports.uploadDocument = async (req, res) => {
     const result = await DocumentVerificationService.uploadDocument(userId, file, type);
 
     res.status(200).json({
+      success: true,
       message: `${type} uploaded successfully`,
       document: result
     });
   } catch (err) {
     console.error("Single Document Upload Error:", err.message);
+    const message = err.message || "Document upload failed";
     res.status(err.statusCode || 500).json({
-      message: err.message || "Document upload failed",
+      success: false,
+      status: "error",
+      message,
+      error: message,
+      ...(err.code ? { code: err.code } : {}),
     });
   }
 };
