@@ -11,7 +11,7 @@ const {
     syncActiveAndPartiallyPaidLoansForUser
 } = require('../services/finnauxLoanSyncService');
 const { default: axios } = require('axios');
-const { updateLoanApplicationToBumchum, updatedLoanApplicationToBumchum } = require('../services/loanService');
+const { sendLoanApplicationToBumchum, updateLoanApplicationToBumchum, updatedLoanApplicationToBumchum } = require('../services/loanService');
 const moment = require("moment-timezone");
 const UserModel = require('../models/userModel');
 
@@ -796,6 +796,17 @@ const updateLoanStatusFromFinnaux = asyncHandler(async (req, res) => {
 
     (async () => {
         try {
+            if (!loanApplication.bumchumSyncedAt) {
+                try {
+                    await sendLoanApplicationToBumchum(updatedApplication.userId, updatedApplication.id);
+                    await prisma.loanApplication.update({
+                        where: { id: updatedApplication.id },
+                        data: { bumchumSyncedAt: new Date() },
+                    });
+                } catch (syncErr) {
+                    logger.warn(`[FINNAUX -> BUMCHUM] Pre-sync create-external-leads failed for appId=${updatedApplication.id}: ${syncErr?.message || syncErr}`);
+                }
+            }
             await updatedLoanApplicationToBumchum(updatedApplication.userId, updatedApplication.id, 3, {
                 user_id: updatedApplication.userId,
                 updated_by_source: 'FINNAUX',
