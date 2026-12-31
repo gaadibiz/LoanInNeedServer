@@ -302,10 +302,10 @@ const updateLoanStatusFromLos = asyncHandler(async (req, res) => {
  * Sends eligibility check lead data to Bumchum without requiring a saved LoanApplication.
  */
 const ELIGIBILITY_LEAD_BLOCK_STATUSES = ['REJECTED', 'HOLD', 'IN_PROGRESS', 'PENDING'];
-const ELIGIBILITY_LEAD_COOLDOWN_DAYS = 30;
+const ELIGIBILITY_LEAD_COOLDOWN_DAYS = 0;
 
 async function findRecentCooldownApplication(userId) {
-    if (!userId) return null;
+    if (!userId || ELIGIBILITY_LEAD_COOLDOWN_DAYS <= 0) return null;
     const cutoffDate = new Date(Date.now() - ELIGIBILITY_LEAD_COOLDOWN_DAYS * 24 * 60 * 60 * 1000);
     return prisma.loanApplication.findFirst({
         where: {
