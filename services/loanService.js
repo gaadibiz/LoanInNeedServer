@@ -822,13 +822,14 @@ async function markPriorPendingApplicationsInvalid(userId, newApplicationId, cli
 }
 
 const UNDER_PROCESS_STATUSES = ['PENDING', 'HOLD', 'IN_PROGRESS'];
-const REAPPLY_COOLDOWN_DAYS = 15;
+const REAPPLY_COOLDOWN_DAYS = 0;
 
 /**
  * Blocks new application submission if the user has a non-invalid under-process
- * application (PENDING, HOLD, IN_PROGRESS) created within the last 15 days.
+ * application (PENDING, HOLD, IN_PROGRESS) created within the cooldown window.
  */
 async function ensureNoRecentUnderProcessApplication(userId, client = prisma) {
+    if (REAPPLY_COOLDOWN_DAYS <= 0) return;
     const lastUnderProcess = await client.loanApplication.findFirst({
         where: {
             userId,
