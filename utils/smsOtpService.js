@@ -94,7 +94,11 @@ async function sendOtp(phone) {
         };
 
     } catch (error) {
-        logger.error(`SMS OTP send error for ${phone}:`, error.message);
+        const status = error.response?.status || 'N/A';
+        const gatewayData = error.response?.data ? JSON.stringify(error.response.data) : 'N/A';
+        logger.error(
+            `SMS OTP send error for ${phone} | status=${status} | message=${error.message} | response=${gatewayData}`
+        );
 
         // Clean up failed OTP from database
         await prisma.otp.deleteMany({
