@@ -199,7 +199,7 @@ async function saveFullKYC(userId, data) {
       const priorApplication = await tx.loanApplication.findFirst({
         where: {
           userId,
-          deleted: false,
+          invalidApplication: false,
           status: { in: RELOAN_PRIOR_STATUSES },
         },
         select: { id: true },
