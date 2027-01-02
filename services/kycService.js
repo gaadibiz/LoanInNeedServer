@@ -185,9 +185,25 @@ async function saveFullKYC(userId, data) {
       ];
       const loanTypeEnum = validLoanTypes.includes(purposeStr) ? purposeStr : 'OTHER';
 
-      // If this user already has a prior application, flag this one as a re-apply
-      // (reason: '1') so Finnaux can see it's not the user's first application.
-      const priorApplication = (await tx.loanApplication.findFirst({ where: { userId, status: 'COMPLETED' } })) || {};
+      // Mark reloan = 1 if the user already has any prior active/disbursed/closed/overdue/settled loan
+      const RELOAN_PRIOR_STATUSES = [
+        'LIVE',
+        'CLOSED',
+        'DISBUSTED',
+        'COMPLETED',
+        'SETTLED',
+        'WRITTEN_OFF',
+        'OVERDUE',
+        'PARTIALLY_PAID',
+      ];
+      const priorApplication = await tx.loanApplication.findFirst({
+        where: {
+          userId,
+          deleted: false,
+          status: { in: RELOAN_PRIOR_STATUSES },
+        },
+        select: { id: true },
+      });
 
       // This ensures that the LOS system (which queries LoanApplication) sees all entries.
       const application = await tx.loanApplication.create({
@@ -199,7 +215,7 @@ async function saveFullKYC(userId, data) {
           attributedPartnerId: user.attributedPartnerId,
           attributionSource: user.attributionType || 'ORGANIC',
           ipAddress: data?.ipAddress || '',
-          reloan: Object.keys(priorApplication).length > 0 ? 1 : 0,
+          reloan: priorApplication ? 1 : 0,
           blacklist: isBlacklisted,
         }
       });
